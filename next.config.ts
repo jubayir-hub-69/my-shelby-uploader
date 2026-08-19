@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  transpilePackages: ["@shelby-protocol/sdk", "@shelby-protocol/clay-codes"],
 };
 
 export default nextConfig;
