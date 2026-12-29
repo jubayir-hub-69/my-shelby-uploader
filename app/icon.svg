@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <title>Shelby Studio</title>
+  <rect width="64" height="64" rx="16" fill="#151112" />
+  <rect x="1.5" y="1.5" width="61" height="61" rx="14.5" stroke="#4A3F40" stroke-width="1.5" />
+  <!-- Geometric split-hex Shelby data-block emblem -->
+  <path
+    d="M32 11L49.5 21.1V28.4L42.8 32.2V24.9L32 18.7L21.2 24.9V32.2L14.5 28.4V21.1L32 11Z"
+    fill="#FF77C9"
+  />
+  <path
+    d="M14.5 35.6L21.2 31.8V39.1L32 45.3L42.8 39.1V31.8L49.5 35.6V42.9L32 53L14.5 42.9V35.6Z"
+    fill="#FF77C9"
+  />
+  <path
+    d="M32 24.5L38.5 28.25V35.75L32 39.5L25.5 35.75V28.25L32 24.5Z"
+    fill="#FD8565"
+  />
+</svg>
