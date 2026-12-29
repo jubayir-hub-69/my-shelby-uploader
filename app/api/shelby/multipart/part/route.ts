@@ -4,7 +4,9 @@ import { UploadPartCommand } from "@aws-sdk/client-s3";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import { getRuntimeCapabilities } from "@/lib/shelby/env";
 import {
@@ -39,8 +41,10 @@ export async function PUT(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
-    const capabilities = getRuntimeCapabilities();
+    ctx = await requireRequestShelbyContext();
+    const capabilities = getRuntimeCapabilities(ctx.source);
     if (!capabilities.multipartSupported) {
       throw new ShelbyAppError({
         code: "MULTIPART_UNSUPPORTED_ON_VERCEL",
@@ -85,10 +89,13 @@ export async function PUT(request: Request): Promise<Response> {
     const declaredLengthRaw = request.headers.get("content-length");
     if (declaredLengthRaw) {
       const declared = Number.parseInt(declaredLengthRaw, 10);
-      if (Number.isFinite(declared) && declared > SHELBY_BROWSER_MAX_PART_BYTES) {
+      if (
+        Number.isFinite(declared) &&
+        declared > SHELBY_BROWSER_MAX_PART_BYTES
+      ) {
         throw new ShelbyAppError({
           code: "PART_EXCEEDS_CAP",
-          message: `Multipart part exceeds the 64 MiB browser chunk ceiling.`,
+          message: "Multipart part exceeds the 64 MiB browser chunk ceiling.",
           status: 413,
         });
       }
@@ -123,8 +130,9 @@ export async function PUT(request: Request): Promise<Response> {
       });
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(
+      ctx,
       request.headers.get("x-shelby-bucket"),
     );
 
@@ -150,6 +158,6 @@ export async function PUT(request: Request): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

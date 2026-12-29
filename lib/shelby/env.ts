@@ -11,6 +11,7 @@ import {
   SHELBY_VERCEL_MAX_UPLOAD_BYTES,
   type RuntimeCapabilities,
   type RuntimeMode,
+  type SessionSource,
 } from "./types";
 
 export interface ShelbyCredentials {
@@ -128,7 +129,9 @@ export function getShelbyCredentialsOrNull(): ShelbyCredentials | null {
 
 export function getStudioAuthConfig(): StudioAuthConfig {
   const rawToken = (process.env.SHELBY_STUDIO_ACCESS_TOKEN ?? "").trim();
-  const rawReadOnly = (process.env.SHELBY_STUDIO_READ_ONLY ?? "").trim().toLowerCase();
+  const rawReadOnly = (process.env.SHELBY_STUDIO_READ_ONLY ?? "")
+    .trim()
+    .toLowerCase();
   return {
     accessToken: rawToken.length > 0 ? rawToken : null,
     readOnly: rawReadOnly === "true" || rawReadOnly === "1",
@@ -136,14 +139,32 @@ export function getStudioAuthConfig(): StudioAuthConfig {
   };
 }
 
+export function allowCustomShelbyEndpoints(): boolean {
+  const raw = (process.env.SHELBY_ALLOW_CUSTOM_ENDPOINTS ?? "")
+    .trim()
+    .toLowerCase();
+  return raw === "true" || raw === "1";
+}
+
 export function getRuntimeMode(): RuntimeMode {
   return process.env.VERCEL === "1" ? "vercel" : "self-hosted";
 }
 
-export function getRuntimeCapabilities(): RuntimeCapabilities {
+/**
+ * Returns runtime capabilities scoped to the active credential source:
+ * - "byok": user owns their own bucket -> NEVER read-only / passcode-locked / unprotectedProduction
+ * - "env": server fallback credentials -> honors SHELBY_STUDIO_READ_ONLY & SHELBY_STUDIO_ACCESS_TOKEN
+ * - "none": disconnected multi-user state -> ready to connect, unprotectedProduction is false
+ */
+export function getRuntimeCapabilities(
+  source?: SessionSource,
+): RuntimeCapabilities {
   const runtimeMode = getRuntimeMode();
   const auth = getStudioAuthConfig();
   const isVercel = runtimeMode === "vercel";
+  const effectiveSource: SessionSource =
+    source ?? (getShelbyEnvDiagnostics().configured ? "env" : "none");
+  const isEnvBacked = effectiveSource === "env";
 
   return {
     runtimeMode,
@@ -158,9 +179,10 @@ export function getRuntimeCapabilities(): RuntimeCapabilities {
     minPartBytes: SHELBY_MIN_PART_BYTES,
     maxPartBytes: SHELBY_BROWSER_MAX_PART_BYTES,
     maxParts: SHELBY_MAX_PARTS,
-    readOnly: auth.readOnly,
-    authRequired: auth.accessToken !== null,
-    unprotectedProduction: auth.isProduction && !auth.accessToken && !auth.readOnly,
+    readOnly: isEnvBacked ? auth.readOnly : false,
+    authRequired: isEnvBacked ? auth.accessToken !== null : false,
+    unprotectedProduction:
+      isEnvBacked && auth.isProduction && !auth.accessToken && !auth.readOnly,
     mediaConcurrencyLimit: SHELBY_MEDIA_CONCURRENCY_LIMIT,
   };
 }

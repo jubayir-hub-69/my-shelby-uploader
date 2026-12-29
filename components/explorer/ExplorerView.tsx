@@ -22,7 +22,6 @@ import {
   Search,
   Share2,
   ShieldCheck,
-  Sparkles,
   Stethoscope,
   Trash2,
   Upload,
@@ -38,18 +37,21 @@ import {
 } from "@/components/explorer/media-queue";
 import { MediaLightbox } from "@/components/explorer/MediaLightbox";
 import { ObjectInspector } from "@/components/explorer/ObjectInspector";
+import { ConnectBucketForm } from "@/components/ui/ConnectBucketForm";
 import { cn } from "@/lib/shelby/cn";
 import type {
   DoctorReport,
   ListObjectsResponse,
+  SessionStatusResponse,
   ShelbyApiError,
   ShelbyObjectItem,
 } from "@/lib/shelby/types";
 
 export interface ExplorerViewProps {
   bucket: string;
+  endpoint: string;
   prefix: string;
-  configured: boolean;
+  connected: boolean;
   readOnly: boolean;
   doctorReport: DoctorReport | null;
   optimisticUploads: ShelbyObjectItem[];
@@ -57,6 +59,7 @@ export interface ExplorerViewProps {
   refreshNonce: number;
   selectedObjectKey?: string | null;
   onSelectObjectKey?: (key: string | null) => void;
+  onConnected: (session: SessionStatusResponse) => void;
   onPrefixChange: (prefix: string) => void;
   onObjectsLoaded: (summary: {
     folders: string[];
@@ -162,9 +165,7 @@ function LazyGridThumbnail({ bucket, item }: LazyGridThumbnailProps) {
         <div className="flex flex-col items-center gap-1.5 text-muted">
           <FallbackIcon className="size-7 text-accent-coral" aria-hidden="true" />
           <span className="font-mono text-[10px] uppercase tracking-wider">
-            {kind === "video" || kind === "audio"
-              ? `${kind} · click preview`
-              : kind}
+            {kind === "video" || kind === "audio" ? `${kind} · click preview` : kind}
           </span>
         </div>
       )}
@@ -183,8 +184,9 @@ interface FetchListResult {
 
 export function ExplorerView({
   bucket,
+  endpoint,
   prefix,
-  configured,
+  connected,
   readOnly,
   doctorReport,
   optimisticUploads,
@@ -192,6 +194,7 @@ export function ExplorerView({
   refreshNonce,
   selectedObjectKey,
   onSelectObjectKey,
+  onConnected,
   onPrefixChange,
   onObjectsLoaded,
   onReconcileListedKeys,
@@ -269,9 +272,8 @@ export function ExplorerView({
     [bucket, prefix],
   );
 
-  // Load current prefix page whenever bucket, prefix, or refreshNonce changes
   useEffect(() => {
-    if (!configured || !bucket) return;
+    if (!connected || !bucket) return;
     const controller = new AbortController();
 
     fetchPage(null, controller.signal)
@@ -305,11 +307,10 @@ export function ExplorerView({
       });
 
     return () => controller.abort();
-  }, [bucket, configured, fetchPage, onReconcileListedKeys, scope]);
+  }, [bucket, connected, fetchPage, onReconcileListedKeys, scope]);
 
-  const isLoading = configured && Boolean(bucket) && listState.scope !== scope;
+  const isLoading = connected && Boolean(bucket) && listState.scope !== scope;
 
-  // Merge authoritative ListObjectsV2 results with optimistic uploads and 15s delete tombstones
   const mergedObjects = useMemo(() => {
     const tombstoneKeys = new Set(Object.keys(deletedTombstones));
     const listedByKey = new Map<string, ShelbyObjectItem>();
@@ -324,7 +325,6 @@ export function ExplorerView({
     for (const opt of optimisticUploads) {
       if (tombstoneKeys.has(opt.key)) continue;
       if (listedByKey.has(opt.key)) continue;
-      // Show optimistic item inside its exact parent prefix
       const matchesPrefix = prefix ? opt.key.startsWith(prefix) : true;
       if (!matchesPrefix) continue;
       const remainder = prefix ? opt.key.slice(prefix.length) : opt.key;
@@ -339,7 +339,6 @@ export function ExplorerView({
     return merged;
   }, [deletedTombstones, listState.objects, optimisticUploads, prefix]);
 
-  // Also synthesize immediate virtual folders for optimistic uploads nested under current prefix
   const mergedFolders = useMemo(() => {
     const folderSet = new Set(listState.folders);
     for (const opt of optimisticUploads) {
@@ -353,28 +352,32 @@ export function ExplorerView({
     return Array.from(folderSet).sort((a, b) => a.localeCompare(b));
   }, [listState.folders, optimisticUploads, prefix]);
 
-  // Sync storage meter & command palette context upstream
+  const totalActualBytes = useMemo(
+    () => mergedObjects.reduce((sum, item) => sum + item.size, 0),
+    [mergedObjects],
+  );
+
   useEffect(() => {
-    if (isLoading) return;
-    let actualBytes = 0;
+    if (isLoading || !connected) return;
     let countedBytes = 0;
     for (const item of mergedObjects) {
-      actualBytes += item.size;
       countedBytes += item.countedSizeBytes;
     }
     onObjectsLoaded({
       folders: mergedFolders,
       objects: mergedObjects,
-      actualBytes,
+      actualBytes: totalActualBytes,
       countedBytes,
       isTruncated: listState.isTruncated,
     });
   }, [
+    connected,
     isLoading,
     listState.isTruncated,
     mergedFolders,
     mergedObjects,
     onObjectsLoaded,
+    totalActualBytes,
   ]);
 
   const queryLower = searchQuery.trim().toLowerCase();
@@ -440,7 +443,7 @@ export function ExplorerView({
   };
 
   const handleManualRefresh = () => {
-    if (!configured || !bucket) return;
+    if (!connected || !bucket) return;
     fetchPage(null)
       .then((data) => {
         setListState({
@@ -452,7 +455,7 @@ export function ExplorerView({
           error: null,
         });
         onReconcileListedKeys(data.objects.map((o) => o.key));
-        onNotify({ kind: "info", title: "Bucket listing refreshed" });
+        onNotify({ kind: "info", title: "Listing refreshed" });
       })
       .catch((err: unknown) => {
         onNotify({
@@ -477,7 +480,6 @@ export function ExplorerView({
     }
   };
 
-  // Breadcrumb segments
   const prefixSegments = useMemo(() => {
     if (!prefix) return [];
     const parts = prefix.replace(/\/+$/, "").split("/").filter(Boolean);
@@ -487,166 +489,52 @@ export function ExplorerView({
     }));
   }, [prefix]);
 
-  // Guided 3-step Setup Card when env vars are missing or auth returned 401
   const hasAuthFailure =
-    !configured ||
+    !connected ||
     listState.error?.status === 401 ||
     doctorReport?.checks.some(
       (c) => c.status === "fail" && (c.httpStatus === 401 || c.id === "env"),
     );
 
-  if (!configured) {
+  // Clean multi-user BYOK connect screen when no bucket session is active
+  if (!connected) {
     return (
-      <section className="mx-auto max-w-3xl rounded-2xl border border-border-default bg-surface-2 p-6 sm:p-8">
-        <div className="flex items-start gap-3">
-          <div className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-border-default bg-surface-3 text-accent-pink">
-            <Sparkles className="size-5" aria-hidden="true" />
-          </div>
-          <div>
-            <h1 className="text-xl font-semibold tracking-tight text-primary">
-              Connect Your Shelby Private Beta Bucket
-            </h1>
-            <p className="mt-1 text-sm text-secondary">
-              Server credentials were not detected in{" "}
-              <code className="font-mono text-primary">.env.local</code>. Follow these
-              3 steps to connect in under 2 minutes (10 GiB free, no credit card):
-            </p>
-          </div>
-        </div>
-
-        <ol className="mt-6 grid gap-3 sm:grid-cols-3">
-          <li className="rounded-xl border border-border-subtle bg-surface-1 p-4">
-            <span className="font-mono text-xs font-semibold text-accent-coral">
-              01 · Console
-            </span>
-            <p className="mt-1.5 text-sm font-medium text-primary">
-              Sign up at console.shelby.xyz
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-secondary">
-              Copy your default bucket name and create an Access Key (
-              <code className="font-mono">SHLB…</code>) + Secret.
-            </p>
-          </li>
-          <li className="rounded-xl border border-border-subtle bg-surface-1 p-4">
-            <span className="font-mono text-xs font-semibold text-accent-coral">
-              02 · Configure
-            </span>
-            <p className="mt-1.5 text-sm font-medium text-primary">
-              Add keys to .env.local
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-secondary">
-              Copy <code className="font-mono">.env.example</code> to{" "}
-              <code className="font-mono">.env.local</code>. Never use{" "}
-              <code className="font-mono">NEXT_PUBLIC_</code> for secrets.
-            </p>
-          </li>
-          <li className="rounded-xl border border-border-subtle bg-surface-1 p-4">
-            <span className="font-mono text-xs font-semibold text-accent-coral">
-              03 · Verify
-            </span>
-            <p className="mt-1.5 text-sm font-medium text-primary">
-              Restart &amp; Run Doctor
-            </p>
-            <p className="mt-1 text-xs leading-relaxed text-secondary">
-              Restart Next.js and verify read-only S3 connectivity &amp; clock skew in
-              Shelby Doctor.
-            </p>
-          </li>
-        </ol>
-
-        <pre className="mt-5 overflow-x-auto rounded-xl border border-border-subtle bg-surface-1 p-4 font-mono text-xs text-primary">
-          <code>{`SHELBY_ACCESS_KEY_ID=SHLB_your_access_key_id
-SHELBY_SECRET_ACCESS_KEY=your_secret_access_key
-SHELBY_BUCKET=your_bucket_name
-SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
-        </pre>
-
-        <div className="mt-5 flex flex-wrap items-center gap-3">
-          <a
-            href="https://console.shelby.xyz"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent-pink px-4 text-sm font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover"
-          >
-            <span>Open console.shelby.xyz</span>
-          </a>
-          <button
-            type="button"
-            onClick={onOpenDoctor}
-            className="inline-flex h-10 items-center gap-2 rounded-lg border border-border-default bg-surface-3 px-4 text-sm font-medium text-primary transition-colors hover:bg-surface-4"
-          >
-            <Stethoscope className="size-4 text-accent-coral" aria-hidden="true" />
-            <span>Open Shelby Doctor</span>
-          </button>
-        </div>
-      </section>
+      <div className="py-6 sm:py-12">
+        <ConnectBucketForm
+          initialEndpoint={endpoint}
+          onConnected={onConnected}
+        />
+      </div>
     );
   }
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <h1 className="sr-only">Object Explorer — {bucket}</h1>
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <div className="rounded-xl border border-border-subtle bg-surface-2 p-4">
-          <p className="text-xs font-medium text-muted">Objects in Prefix</p>
-          <p className="mt-1 font-mono text-2xl font-semibold tabular-nums text-primary">
-            {isLoading ? "…" : mergedObjects.length}
-            {listState.isTruncated ? "+" : ""}
-          </p>
-          <p className="mt-0.5 text-[11px] text-secondary">
-            {visibleFolders.length} folder{visibleFolders.length === 1 ? "" : "s"}
-          </p>
-        </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface-2 p-4">
-          <p className="text-xs font-medium text-muted">Actual vs Counted</p>
-          <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-primary">
+      {/* Compact Single-Line Stats Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-secondary">
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 font-mono tabular-nums">
+          <span className="font-medium text-primary">
             {isLoading
               ? "…"
-              : formatBytes(
-                  mergedObjects.reduce((sum, item) => sum + item.size, 0),
-                )}
-          </p>
-          <p className="mt-0.5 font-mono text-[11px] tabular-nums text-secondary">
-            ~
-            {formatBytes(
-              mergedObjects.reduce((sum, item) => sum + item.countedSizeBytes, 0),
-            )}{" "}
-            counted (10 MiB min)
-          </p>
+              : `${mergedObjects.length}${listState.isTruncated ? "+" : ""}`}{" "}
+            {mergedObjects.length === 1 ? "file" : "files"}
+          </span>
+          <span className="text-muted">·</span>
+          <span>
+            {isLoading ? "…" : visibleFolders.length}{" "}
+            {visibleFolders.length === 1 ? "folder" : "folders"}
+          </span>
+          <span className="text-muted">·</span>
+          <span>{isLoading ? "…" : formatBytes(totalActualBytes)} total</span>
         </div>
-
-        <div className="rounded-xl border border-border-subtle bg-surface-2 p-4">
-          <p className="text-xs font-medium text-muted">Gateway &amp; Latency</p>
-          <p className="mt-1 font-mono text-lg font-semibold tabular-nums text-primary">
-            {doctorReport?.checks.find((c) => c.id === "list-objects")?.latencyMs !==
-            undefined
-              ? `${doctorReport.checks.find((c) => c.id === "list-objects")?.latencyMs} ms`
-              : doctorReport?.ok
-                ? "Healthy"
-                : "Checking…"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-secondary">
-            region: <code className="font-mono">default</code> · path-style
-          </p>
-        </div>
-
-        <div className="rounded-xl border border-border-subtle bg-surface-2 p-4">
-          <p className="text-xs font-medium text-muted">Storage Layer</p>
-          <p className="mt-1 font-mono text-lg font-semibold text-primary">
-            SSE-S3 · Clay
-          </p>
-          <p className="mt-0.5 text-[11px] text-secondary">
-            10+6 erasure coding · MD5 ETags
-          </p>
-        </div>
+        <span className="font-mono text-[11px] text-muted">Encrypted SSE-S3</span>
       </div>
 
       {/* Toolbar: Breadcrumbs + Folder Share + Filter + View Switcher */}
-      <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-2 p-3.5">
+      <div className="flex flex-col gap-3 rounded-xl border border-border-subtle bg-surface-2 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          {/* Prefix Breadcrumbs */}
           <nav
             aria-label="Bucket prefix breadcrumbs"
             className="flex min-w-0 flex-wrap items-center gap-1 font-mono text-xs"
@@ -687,7 +575,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
             })}
           </nav>
 
-          {/* Right Toolbar Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -696,9 +583,9 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                 if (!prefix) {
                   onNotify({
                     kind: "info",
-                    title: "Open a folder prefix first",
+                    title: "Open a folder first",
                     description:
-                      "Shelby /_auth/folder shares require a non-empty prefix and cannot share an entire bucket root.",
+                      "Shelby folder shares require a non-empty prefix.",
                   });
                   return;
                 }
@@ -763,7 +650,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
         </div>
 
         {/* Filter + Multi-Select Delete Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5">
           <div className="relative min-w-52 flex-1 sm:max-w-sm">
             <label htmlFor={searchId} className="visually-hidden">
               Filter objects in current prefix
@@ -794,7 +681,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                   if (readOnly) {
                     onNotify({
                       kind: "info",
-                      title: "Disabled in Read-Only Demo mode",
+                      title: "Disabled in Read-Only mode",
                     });
                     return;
                   }
@@ -817,7 +704,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
         </div>
       </div>
 
-      {/* Inline Error Banner (e.g. plain-text 401 / 403 / 503) */}
+      {/* Inline Error Banner */}
       {listState.error ? (
         <div
           role="alert"
@@ -839,7 +726,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
               className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-status-danger-border bg-surface-2 px-3 text-xs font-semibold text-primary hover:bg-surface-3"
             >
               <Stethoscope className="size-3.5" aria-hidden="true" />
-              <span>Run Shelby Doctor</span>
+              <span>Run Doctor</span>
             </button>
           ) : null}
         </div>
@@ -853,7 +740,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
         )}
       >
         <div className="min-w-0 space-y-4">
-          {/* Sub-folders Strip */}
           {!isLoading && visibleFolders.length > 0 ? (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
               {visibleFolders.map((folderPrefix) => {
@@ -895,7 +781,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
             </div>
           ) : null}
 
-          {/* Loading Skeleton */}
           {isLoading ? (
             <div className="space-y-2 rounded-xl border border-border-subtle bg-surface-2 p-4">
               {Array.from({ length: 5 }).map((_, idx) => (
@@ -903,22 +788,21 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
               ))}
             </div>
           ) : visibleObjects.length === 0 && visibleFolders.length === 0 ? (
-            /* Empty State */
             <div className="flex flex-col items-center justify-center rounded-2xl border border-dashed border-border-default bg-surface-2 px-6 py-14 text-center">
               <div className="flex size-12 items-center justify-center rounded-xl border border-border-default bg-surface-3 text-accent-pink">
                 <FolderOpen className="size-6" aria-hidden="true" />
               </div>
               <h2 className="mt-4 text-base font-semibold text-primary">
                 {searchQuery
-                  ? "No matching objects in this prefix"
+                  ? "No matching objects"
                   : prefix
-                    ? `No objects under ${prefix}`
-                    : `Bucket "${bucket}" is empty`}
+                    ? `Empty folder: ${prefix}`
+                    : `"${bucket}" is empty`}
               </h2>
-              <p className="mt-1 max-w-md text-xs leading-relaxed text-secondary">
+              <p className="mt-1 max-w-sm text-xs leading-relaxed text-secondary">
                 {searchQuery
-                  ? "Try clearing your filter or navigating up a prefix."
-                  : "Upload AI dataset shards (Parquet/CSV/JSONL), model checkpoints, or media assets with real Content-MD5 verification and instant presigned links."}
+                  ? "Try clearing your search filter."
+                  : "Upload datasets, checkpoints, or media to browse, verify, and share them."}
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
                 {searchQuery ? (
@@ -937,7 +821,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                       if (readOnly) {
                         onNotify({
                           kind: "info",
-                          title: "Uploads disabled in Read-Only Demo mode",
+                          title: "Uploads disabled in Read-Only mode",
                         });
                         return;
                       }
@@ -946,13 +830,12 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                     className="inline-flex h-10 items-center gap-2 rounded-lg bg-accent-pink px-4 text-sm font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
                   >
                     <Upload className="size-4" aria-hidden="true" />
-                    <span>Upload First Object</span>
+                    <span>Upload Files</span>
                   </button>
                 )}
               </div>
             </div>
           ) : viewMode === "table" ? (
-            /* Responsive @container Table View (Default — zero extra GETs!) */
             <div
               tabIndex={0}
               role="region"
@@ -1046,7 +929,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                             {item.indexing ? (
                               <span className="inline-flex shrink-0 items-center gap-1 rounded-md border border-status-warning-border bg-status-warning-bg px-1.5 py-0.5 text-[10px] font-medium text-status-warning">
                                 <Clock className="size-2.5" aria-hidden="true" />
-                                <span>Committed · Indexing</span>
+                                <span>Indexing</span>
                               </span>
                             ) : null}
                           </button>
@@ -1132,7 +1015,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                                 if (readOnly) {
                                   onNotify({
                                     kind: "info",
-                                    title: "Disabled in Read-Only Demo mode",
+                                    title: "Disabled in Read-Only mode",
                                   });
                                   return;
                                 }
@@ -1151,7 +1034,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
               </table>
             </div>
           ) : (
-            /* Concurrency-Safe Grid View (max 3 presigned image loads via media-queue.ts) */
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
               {visibleObjects.map((item) => {
                 const active = inspectedKey === item.key;
@@ -1190,7 +1072,7 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                         </div>
                         {item.indexing ? (
                           <span className="mt-1.5 inline-flex items-center gap-1 rounded border border-status-warning-border bg-status-warning-bg px-1.5 py-0.5 text-[10px] font-medium text-status-warning">
-                            Committed · Indexing
+                            Indexing
                           </span>
                         ) : null}
                       </div>
@@ -1237,7 +1119,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
             </div>
           )}
 
-          {/* Cursor Pagination */}
           {listState.isTruncated && listState.nextContinuationToken ? (
             <div className="flex justify-center pt-1">
               <button
@@ -1246,13 +1127,12 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
                 onClick={handleLoadMore}
                 className="inline-flex h-9 items-center gap-2 rounded-lg border border-border-default bg-surface-2 px-4 text-xs font-medium text-primary transition-colors hover:bg-surface-3 disabled:opacity-60"
               >
-                <span>{loadingMore ? "Loading next page…" : "Load more objects"}</span>
+                <span>{loadingMore ? "Loading…" : "Load more"}</span>
               </button>
             </div>
           ) : null}
         </div>
 
-        {/* Slide-over / Side Inspector */}
         {inspectedObject ? (
           <ObjectInspector
             bucket={bucket}
@@ -1269,7 +1149,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
         ) : null}
       </div>
 
-      {/* Preview Lightbox & Delete Confirmation */}
       <MediaLightbox
         open={previewObject !== null}
         onClose={() => setPreviewObject(null)}
@@ -1295,8 +1174,6 @@ SHELBY_S3_ENDPOINT=https://s3.beta.shelby.xyz`}</code>
               deleted.length === 1
                 ? "Object deleted"
                 : `${deleted.length} objects deleted`,
-            description:
-              "Hidden immediately while Shelby ListObjectsV2 catches up.",
           });
         }}
       />

@@ -797,9 +797,7 @@ export function UploadView({
             </span>
           </div>
           <p className="mt-1 text-sm text-secondary">
-            Client-side WASM MD5 integrity check before transmit, verified server-side{" "}
-            <code className="font-mono text-xs text-primary">Content-MD5</code>, and
-            automatic multipart chunking with guaranteed abort cleanup.
+            Upload files with client-side MD5 verification and automatic multipart chunking.
           </p>
         </div>
 
@@ -824,68 +822,90 @@ export function UploadView({
           <div>
             <p className="font-semibold">Read-Only Mode Enabled</p>
             <p className="mt-0.5 text-xs">
-              <code className="font-mono">SHELBY_STUDIO_READ_ONLY=true</code> is active.
-              All write and multipart endpoints return HTTP 403. You can still preview key
-              validation and generate CLI/SDK upload commands below.
+              Uploads are disabled on this server instance. Connect your own bucket to upload.
             </p>
           </div>
         </div>
       )}
 
-      {/* Runtime Capability Strip */}
-      <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-        <div className="rounded-xl border border-border-subtle bg-surface-2 px-3.5 py-2.5">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
-            Single-Part Cap
-          </p>
-          <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-primary">
-            {formatBytes(capabilities.maxSingleUploadBytes)}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted">
-            {capabilities.runtimeMode === "vercel"
-              ? "Vercel 4.5 MB function limit margin"
-              : "Direct PutObject w/ atomic If-None-Match"}
-          </p>
+      {/* Drag-and-Drop Zone (Top of View) */}
+      <div
+        onDragEnter={handleDragEnter}
+        onDragOver={handleDragOver}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+        className={cn(
+          "rounded-2xl border-2 border-dashed p-6 text-center transition-colors sm:p-8",
+          readOnly
+            ? "border-border-subtle bg-surface-1/60 opacity-75"
+            : isDragging
+              ? "border-accent-pink bg-accent-tint"
+              : "border-border-default bg-surface-1 hover:border-accent-pink/70",
+        )}
+      >
+        <input
+          ref={fileInputRef}
+          id={filePickerId}
+          type="file"
+          multiple
+          onChange={handleFileInputChange}
+          className="visually-hidden"
+          aria-label="Choose files to upload to Shelby"
+        />
+
+        <div className="mx-auto flex size-11 items-center justify-center rounded-xl border border-border-subtle bg-surface-2 text-accent-pink">
+          <FileUp className="size-5" aria-hidden="true" />
         </div>
 
-        <div className="rounded-xl border border-border-subtle bg-surface-2 px-3.5 py-2.5">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
-            Browser Multipart
-          </p>
-          <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-primary">
-            {capabilities.multipartSupported
-              ? `Up to ${formatBytes(capabilities.maxBrowserMultipartBytes)}`
-              : "CLI / SDK Only on Vercel"}
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted">
-            {capabilities.multipartSupported
-              ? "10–64 MiB parts · <= 3,000 parts · 2× concurrency"
-              : "Self-host on Node.js / Docker for multipart"}
-          </p>
-        </div>
+        <h2 className="mt-3 text-base font-semibold text-primary">
+          {isDragging ? "Drop files to stage in queue" : "Drop files here to upload"}
+        </h2>
+        <p className="mx-auto mt-1 max-w-md text-xs text-secondary">
+          Select one or multiple files. Keys and Content-MD5 are verified automatically.
+        </p>
 
-        <div className="rounded-xl border border-border-subtle bg-surface-2 px-3.5 py-2.5">
-          <p className="text-[11px] font-medium uppercase tracking-wide text-muted">
-            Shelby Storage Rules
-          </p>
-          <p className="mt-0.5 font-mono text-sm font-semibold tabular-nums text-primary">
-            10 MiB Min · 958 B Key
-          </p>
-          <p className="mt-0.5 text-[11px] text-muted">
-            SSE-S3 at rest · Clay 10+6 · No &quot;.&quot;/&quot;..&quot; segments
-          </p>
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
+          <button
+            type="button"
+            onClick={handleOpenPicker}
+            aria-disabled={readOnly ? "true" : undefined}
+            aria-describedby={readOnly ? readOnlyNoticeId : undefined}
+            className={cn(
+              "inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold transition-colors",
+              readOnly
+                ? "cursor-not-allowed bg-surface-3 text-muted"
+                : "bg-accent-pink text-accent-pink-ink hover:bg-accent-pink-hover",
+            )}
+          >
+            <Upload className="size-4" aria-hidden="true" />
+            Select Files
+          </button>
+
+          <button
+            type="button"
+            onClick={() =>
+              onOpenSnippets({
+                bucket,
+                prefix: normalizedDestPrefix || undefined,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded-xl border border-border-default bg-surface-2 px-3.5 py-2 text-xs font-medium text-primary transition-colors hover:bg-surface-3"
+          >
+            <Code2 className="size-4 text-accent-pink" aria-hidden="true" />
+            CLI Snippets
+          </button>
         </div>
       </div>
 
       {/* Destination & Upload Options */}
-      <div className="rounded-2xl border border-border-subtle bg-surface-2 p-4 sm:p-5">
+      <div className="rounded-2xl border border-border-subtle bg-surface-2 p-4">
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {/* Destination Prefix */}
           <div>
             <div className="flex items-center justify-between gap-2">
               <label
                 htmlFor={prefixInputId}
-                className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-secondary"
+                className="flex items-center gap-1.5 text-xs font-semibold text-secondary"
               >
                 <FolderInput className="size-3.5 text-accent-pink" aria-hidden="true" />
                 Destination Prefix
@@ -925,67 +945,58 @@ export function UploadView({
             <p
               id={prefixHelpId}
               className={cn(
-                "mt-1.5 text-xs",
+                "mt-1 text-xs",
                 prefixHasDotSegment ? "text-status-danger" : "text-muted",
               )}
             >
               {prefixHasDotSegment
-                ? "Prefix cannot contain '.' or '..' segments — Shelby cannot presign dot-segment keys."
+                ? "Prefix cannot contain '.' or '..' segments."
                 : normalizedDestPrefix
-                  ? `Files will upload under "${normalizedDestPrefix}<filename>".`
-                  : "Leave blank to upload to the bucket root."}
+                  ? `Target: ${normalizedDestPrefix}<filename>`
+                  : "Uploads to bucket root."}
             </p>
           </div>
 
           {/* Create-Only Checkbox */}
-          <div className="rounded-xl border border-border-subtle bg-surface-1 p-3.5">
-            <div className="flex items-start gap-2.5">
-              <input
-                id={createOnlyId}
-                type="checkbox"
-                checked={createOnly}
-                onChange={(e) => setCreateOnly(e.target.checked)}
-                className="mt-0.5 size-4 shrink-0 rounded border-border-default"
-              />
-              <div className="min-w-0">
-                <label
-                  htmlFor={createOnlyId}
-                  className="flex cursor-pointer items-center gap-1.5 text-sm font-semibold text-primary"
-                >
-                  <ShieldCheck
-                    className="size-4 shrink-0 text-accent-pink"
-                    aria-hidden="true"
-                  />
-                  Create-Only Mode{" "}
-                  <code className="font-mono text-xs font-normal text-secondary">
-                    (If-None-Match: *)
-                  </code>
-                </label>
-                <p className="mt-1 text-xs leading-relaxed text-secondary">
-                  <strong className="font-medium text-primary">Single-part:</strong>{" "}
-                  Atomic <code className="font-mono text-[11px]">If-None-Match: *</code>{" "}
-                  enforced by Shelby (returns <code className="font-mono text-[11px]">412</code>{" "}
-                  if key exists).{" "}
-                  <strong className="font-medium text-primary">Multipart:</strong>{" "}
-                  Fast-fail <code className="font-mono text-[11px]">HeadObject</code>{" "}
-                  pre-check before uploading parts (narrow race window if another writer
-                  targets the exact key concurrently).
-                </p>
-              </div>
+          <div className="flex items-start gap-2.5 rounded-xl border border-border-subtle bg-surface-1 p-3.5">
+            <input
+              id={createOnlyId}
+              type="checkbox"
+              checked={createOnly}
+              onChange={(e) => setCreateOnly(e.target.checked)}
+              className="mt-0.5 size-4 shrink-0 rounded border-border-default"
+            />
+            <div className="min-w-0">
+              <label
+                htmlFor={createOnlyId}
+                className="flex cursor-pointer items-center gap-1.5 text-sm font-medium text-primary"
+              >
+                <ShieldCheck
+                  className="size-4 shrink-0 text-accent-pink"
+                  aria-hidden="true"
+                />
+                Prevent Overwrites{" "}
+                <code className="font-mono text-xs font-normal text-secondary">
+                  (If-None-Match: *)
+                </code>
+              </label>
+              <p className="mt-0.5 text-xs text-secondary">
+                Returns <code className="font-mono">412</code> if the key already exists (atomic on single-part, pre-checked on multipart).
+              </p>
             </div>
           </div>
         </div>
 
         {/* Collapsible Metadata Editor Toggle */}
-        <div className="mt-4 border-t border-border-subtle pt-3.5">
+        <div className="mt-3 border-t border-border-subtle pt-3">
           <button
             type="button"
             onClick={() => setMetadataExpanded((prev) => !prev)}
             aria-expanded={metadataExpanded}
-            className="flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface-3/60"
+            className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-left text-xs font-semibold text-primary transition-colors hover:bg-surface-3/60"
           >
             <span className="flex items-center gap-2">
-              Custom Metadata (x-amz-meta-*) &amp; AI/ML Presets
+              Custom Metadata (x-amz-meta-*)
               <span
                 className={cn(
                   "rounded-full border px-2 py-0.5 font-mono text-[11px] font-normal tabular-nums",
@@ -1016,77 +1027,6 @@ export function UploadView({
               />
             </div>
           )}
-        </div>
-      </div>
-
-      {/* Drag-and-Drop Zone */}
-      <div
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-        className={cn(
-          "rounded-2xl border-2 border-dashed p-6 text-center transition-colors sm:p-8",
-          readOnly
-            ? "border-border-subtle bg-surface-1/60 opacity-75"
-            : isDragging
-              ? "border-accent-pink bg-accent-tint"
-              : "border-border-default bg-surface-1 hover:border-accent-pink/70",
-        )}
-      >
-        <input
-          ref={fileInputRef}
-          id={filePickerId}
-          type="file"
-          multiple
-          onChange={handleFileInputChange}
-          className="visually-hidden"
-          aria-label="Choose files to upload to Shelby"
-        />
-
-        <div className="mx-auto flex size-12 items-center justify-center rounded-2xl border border-border-subtle bg-surface-2 text-accent-pink">
-          <FileUp className="size-6" aria-hidden="true" />
-        </div>
-
-        <h2 className="mt-3 text-base font-semibold text-primary">
-          {isDragging ? "Drop files to stage in queue" : "Drop files here to upload"}
-        </h2>
-        <p className="mx-auto mt-1 max-w-xl text-xs text-secondary">
-          Select one or multiple files. Keys are validated live against Shelby&apos;s{" "}
-          <span className="font-mono">958 B</span> limit and dot-segment restrictions
-          before a single byte leaves your browser.
-        </p>
-
-        <div className="mt-4 flex flex-wrap items-center justify-center gap-2.5">
-          <button
-            type="button"
-            onClick={handleOpenPicker}
-            aria-disabled={readOnly ? "true" : undefined}
-            aria-describedby={readOnly ? readOnlyNoticeId : undefined}
-            className={cn(
-              "inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-semibold transition-colors",
-              readOnly
-                ? "cursor-not-allowed bg-surface-3 text-muted"
-                : "bg-accent-pink text-accent-pink-ink hover:bg-accent-pink-hover",
-            )}
-          >
-            <Upload className="size-4" aria-hidden="true" />
-            Select Files
-          </button>
-
-          <button
-            type="button"
-            onClick={() =>
-              onOpenSnippets({
-                bucket,
-                prefix: normalizedDestPrefix || undefined,
-              })
-            }
-            className="inline-flex items-center gap-1.5 rounded-xl border border-border-default bg-surface-2 px-3.5 py-2.5 text-xs font-medium text-primary transition-colors hover:bg-surface-3"
-          >
-            <Code2 className="size-4 text-accent-pink" aria-hidden="true" />
-            CLI / SDK Snippets
-          </button>
         </div>
       </div>
 

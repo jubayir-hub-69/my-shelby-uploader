@@ -4,7 +4,9 @@ import type { NextRequest } from "next/server";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import { getRuntimeMode } from "@/lib/shelby/env";
 import {
@@ -35,6 +37,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const denied = await assertStudioAccess();
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const params = request.nextUrl.searchParams;
     const rawKey = params.get("key") ?? "";
@@ -54,8 +57,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       );
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(params.get("bucket"));
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, params.get("bucket"));
 
     const head = await withShelbyRetry(() =>
       s3.send(new HeadObjectCommand({ Bucket: bucket, Key: keyCheck.key })),
@@ -115,7 +119,6 @@ export async function GET(request: NextRequest): Promise<Response> {
       });
     }
 
-    // Text / JSON / CSV / JSONL / Markdown capped range preview (<= 256 KiB)
     if (contentLength === 0) {
       const empty: PreviewResponse = {
         bucket,
@@ -159,6 +162,6 @@ export async function GET(request: NextRequest): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

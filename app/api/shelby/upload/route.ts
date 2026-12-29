@@ -4,7 +4,9 @@ import { HeadObjectCommand, PutObjectCommand } from "@aws-sdk/client-s3";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import { getRuntimeCapabilities } from "@/lib/shelby/env";
 import {
@@ -34,7 +36,9 @@ function decodeHeaderKey(raw: string | null): string {
   }
 }
 
-function parseMetadataHeader(raw: string | null): Record<string, string> | undefined {
+function parseMetadataHeader(
+  raw: string | null,
+): Record<string, string> | undefined {
   if (!raw) return undefined;
   let decoded: string;
   try {
@@ -87,8 +91,11 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
-    const capabilities = getRuntimeCapabilities();
+    ctx = await requireRequestShelbyContext();
+    const capabilities = getRuntimeCapabilities(ctx.source);
+
     const rawKey = decodeHeaderKey(request.headers.get("x-shelby-key"));
     const keyCheck = validateUploadKey(rawKey);
     if (!keyCheck.ok) {
@@ -174,11 +181,14 @@ export async function POST(request: Request): Promise<Response> {
       request.headers.get("content-type")?.trim() ||
       "application/octet-stream";
 
-    const ifNoneMatchHeader = request.headers.get("x-shelby-if-none-match")?.trim();
+    const ifNoneMatchHeader = request.headers
+      .get("x-shelby-if-none-match")
+      ?.trim();
     const ifNoneMatch = ifNoneMatchHeader === "*" ? "*" : undefined;
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(
+      ctx,
       request.headers.get("x-shelby-bucket"),
     );
 
@@ -198,8 +208,6 @@ export async function POST(request: Request): Promise<Response> {
       }),
     );
 
-    // Confirm immediately via HeadObject so Explorer can hydrate optimistically
-    // while Shelby's ListObjectsV2 index catches up over the next few seconds.
     let headRes = null;
     try {
       headRes = await withShelbyRetry(() =>
@@ -233,6 +241,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonNoStore(payload, { status: 201 });
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

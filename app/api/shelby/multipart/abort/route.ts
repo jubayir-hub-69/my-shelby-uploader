@@ -4,7 +4,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -24,14 +26,13 @@ const abortMultipartSchema = z.object({
 
 /**
  * Aborts an in-progress multipart upload immediately.
- * Critical on Shelby because unfinished parts count toward storage and
- * AWS SDK JS v3 ListMultipartUploads cannot discover orphaned uploads.
  * Parses raw text JSON so navigator.sendBeacon() works cleanly on tab unload.
  */
 export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const text = await request.text();
     let body: unknown;
@@ -64,8 +65,9 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
 
     await s3.send(
       new AbortMultipartUploadCommand({
@@ -84,6 +86,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

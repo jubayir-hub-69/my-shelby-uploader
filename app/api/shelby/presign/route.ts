@@ -4,7 +4,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -39,7 +41,10 @@ const presignSchema = z
     responseExpires: z.unknown().optional(),
   })
   .superRefine((val, ctx) => {
-    if (val.responseCacheControl !== undefined || val.responseExpires !== undefined) {
+    if (
+      val.responseCacheControl !== undefined ||
+      val.responseExpires !== undefined
+    ) {
       ctx.addIssue({
         code: "custom",
         message:
@@ -52,6 +57,7 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess();
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const body: unknown = await request.json();
     const parsed = presignSchema.safeParse(body);
@@ -73,8 +79,9 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
 
     if (parsed.data.verifyExists) {
       await withShelbyRetry(() =>
@@ -82,8 +89,7 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    const result = await presignObjectUrl({
-      s3,
+    const result = await presignObjectUrl(ctx, {
       bucket,
       key: keyCheck.key,
       method: parsed.data.method,
@@ -97,6 +103,6 @@ export async function POST(request: Request): Promise<Response> {
     // Presigned URLs are bearer credentials: never log them and never cache them.
     return jsonNoStore(result);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

@@ -2,8 +2,9 @@ import { z } from "zod";
 
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
-  getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -30,6 +31,7 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess();
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const body: unknown = await request.json();
     const parsed = folderShareSchema.safeParse(body);
@@ -42,11 +44,11 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    ctx = await requireRequestShelbyContext();
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
 
     const result = await getSignedFolderUrl(
-      s3,
+      ctx,
       { Bucket: bucket, Prefix: parsed.data.prefix },
       { expiresIn: parsed.data.expiresIn },
     );
@@ -54,6 +56,6 @@ export async function POST(request: Request): Promise<Response> {
     // Folder share URLs are bearer credentials: never log or cache them.
     return jsonNoStore(result);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

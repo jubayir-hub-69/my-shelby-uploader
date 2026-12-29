@@ -96,14 +96,12 @@ export function VerifyDoctorView({
 
   return (
     <div className="space-y-6">
-      <header className="space-y-2">
-        <h1 className="text-2xl font-semibold tracking-tight text-primary">
+      <header className="space-y-1">
+        <h1 className="text-xl font-semibold tracking-tight text-primary">
           Verify &amp; Doctor
         </h1>
-        <p className="max-w-3xl text-sm text-secondary">
-          Run read-only Shelby S3 Gateway diagnostics, execute an explicit opt-in 4 KiB round-trip
-          probe with verified cleanup, or locally verify MD5 and multipart ETags via streaming
-          WebAssembly hashing.
+        <p className="text-sm text-secondary">
+          Check Shelby S3 connectivity, run an opt-in latency probe, or verify local file MD5/ETags.
         </p>
       </header>
 

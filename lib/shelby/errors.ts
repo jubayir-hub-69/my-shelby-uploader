@@ -1,5 +1,6 @@
 import "server-only";
 
+import type { ShelbyCredentials } from "./env";
 import type { ShelbyApiError } from "./types";
 
 export class ShelbyAppError extends Error {
@@ -63,7 +64,7 @@ export function decodeShelby401Message(rawText: string): {
   if (lower.includes("api key not found")) {
     return {
       message: `Shelby authentication rejected (401): ${cleaned}`,
-      fix: "SHELBY_ACCESS_KEY_ID must hold your Access Key ID (starting with SHLB…), NOT your secret key. Copy both distinct values from console.shelby.xyz.",
+      fix: "Access Key ID must start with SHLB… and differ from your Secret Access Key. Copy both distinct values from console.shelby.xyz.",
     };
   }
   if (lower.includes("invalid signature")) {
@@ -81,7 +82,7 @@ export function decodeShelby401Message(rawText: string): {
   if (lower.includes("anonymous")) {
     return {
       message: `Shelby authentication rejected (401): ${cleaned}`,
-      fix: "Request was missing a valid SigV4 signature. Verify SHELBY_ACCESS_KEY_ID, SHELBY_SECRET_ACCESS_KEY, and region='default'.",
+      fix: "Request was missing a valid SigV4 signature. Verify your Access Key ID, Secret Access Key, and region='default'.",
     };
   }
 
@@ -89,7 +90,7 @@ export function decodeShelby401Message(rawText: string): {
     message: cleaned
       ? `Shelby authentication failed (401): ${cleaned}`
       : "Shelby authentication failed (401 Unauthorized).",
-    fix: "Verify SHELBY_ACCESS_KEY_ID (SHLB…), SHELBY_SECRET_ACCESS_KEY, and host clock skew (< 15 minutes) in .env.local.",
+    fix: "Verify your Access Key ID (SHLB…), Secret Access Key, and clock skew (< 15 minutes).",
   };
 }
 
@@ -115,16 +116,30 @@ function asAwsError(err: unknown): AwsLikeError {
   return {};
 }
 
-function sanitizeText(text: string): string {
-  const key = process.env.SHELBY_ACCESS_KEY_ID;
-  const secret = process.env.SHELBY_SECRET_ACCESS_KEY;
+function sanitizeText(
+  text: string,
+  creds?: Pick<ShelbyCredentials, "accessKeyId" | "secretAccessKey"> | null,
+): string {
+  const candidates = [
+    process.env.SHELBY_ACCESS_KEY_ID,
+    process.env.SHELBY_SECRET_ACCESS_KEY,
+    process.env.SHELBY_SESSION_SECRET,
+    creds?.accessKeyId,
+    creds?.secretAccessKey,
+  ];
   let out = text;
-  if (key && key.length > 4) out = out.replaceAll(key, "[REDACTED_ACCESS_KEY]");
-  if (secret && secret.length > 4) out = out.replaceAll(secret, "[REDACTED_SECRET]");
+  for (const secret of candidates) {
+    if (secret && secret.length > 4) {
+      out = out.replaceAll(secret, "[REDACTED]");
+    }
+  }
   return out;
 }
 
-export function mapShelbyError(err: unknown): ShelbyAppError {
+export function mapShelbyError(
+  err: unknown,
+  creds?: Pick<ShelbyCredentials, "accessKeyId" | "secretAccessKey"> | null,
+): ShelbyAppError {
   if (err instanceof ShelbyAppError) {
     return err;
   }
@@ -136,6 +151,7 @@ export function mapShelbyError(err: unknown): ShelbyAppError {
   const rawCode = awsErr.Code ?? awsErr.name ?? awsErr.code ?? "";
   const rawMessage = sanitizeText(
     awsErr.message ?? (err instanceof Error ? err.message : "Unexpected Shelby error"),
+    creds,
   );
   const retryAfterRaw = awsErr.$response?.headers?.["retry-after"];
   const retryAfterSeconds = retryAfterRaw
@@ -235,7 +251,7 @@ export function mapShelbyError(err: unknown): ShelbyAppError {
       code: "BUCKET_ACCESS_DENIED",
       message: "Access denied for this bucket or operation (403 AccessDenied).",
       status: 403,
-      fix: "Ensure SHELBY_ACCESS_KEY_ID belongs to this bucket or its parent project in console.shelby.xyz.",
+      fix: "Ensure this Access Key ID belongs to this bucket or its parent project in console.shelby.xyz.",
       requestId,
     });
   }
@@ -245,7 +261,7 @@ export function mapShelbyError(err: unknown): ShelbyAppError {
       code: "BUCKET_NOT_FOUND",
       message: "Bucket not found or outside the access key's scope (404 NoSuchBucket).",
       status: 404,
-      fix: "Verify SHELBY_BUCKET matches a bucket reachable by this access key in console.shelby.xyz.",
+      fix: "Verify the bucket name matches a bucket reachable by this access key in console.shelby.xyz.",
       requestId,
     });
   }
@@ -325,8 +341,11 @@ export function jsonNoStore<T>(
   });
 }
 
-export function errorResponse(err: unknown): Response {
-  const mapped = mapShelbyError(err);
+export function errorResponse(
+  err: unknown,
+  creds?: Pick<ShelbyCredentials, "accessKeyId" | "secretAccessKey"> | null,
+): Response {
+  const mapped = mapShelbyError(err, creds);
   const body: ShelbyApiError = {
     error: {
       code: mapped.code,

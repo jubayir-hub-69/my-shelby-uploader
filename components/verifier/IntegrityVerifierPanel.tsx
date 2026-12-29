@@ -550,10 +550,8 @@ export function IntegrityVerifierPanel({
               </span>
             </div>
             <p className="text-sm text-secondary">
-              Streams your local file in constant ~4 MiB memory slices and verifies its MD5 or
-              S3 multipart ETag directly against live{" "}
-              <code className="font-mono text-xs text-primary">HeadObject</code> metadata from{" "}
-              <code className="font-mono text-xs text-primary">s3://{bucket || "—"}</code>.
+              Stream any local file in 4 MiB chunks via WebAssembly MD5 and compare against live{" "}
+              <code className="font-mono text-xs text-primary">HeadObject</code> ETags.
             </p>
           </div>
 

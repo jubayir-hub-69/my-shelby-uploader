@@ -8,7 +8,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -36,6 +38,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const denied = await assertStudioAccess();
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const params = request.nextUrl.searchParams;
     const requestedBucket = params.get("bucket");
@@ -50,8 +53,9 @@ export async function GET(request: NextRequest): Promise<Response> {
       200,
     );
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(requestedBucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, requestedBucket);
 
     const res = await withShelbyRetry(() =>
       s3.send(
@@ -75,7 +79,9 @@ export async function GET(request: NextRequest): Promise<Response> {
 
     const objects: ShelbyObjectItem[] = (res.Contents ?? [])
       .filter((item): item is typeof item & { Key: string } => Boolean(item.Key))
-      .filter((item) => !(prefix && item.Key === prefix && (item.Size ?? 0) === 0))
+      .filter(
+        (item) => !(prefix && item.Key === prefix && (item.Size ?? 0) === 0),
+      )
       .map((item) => {
         const size = item.Size ?? 0;
         const etagInfo = analyzeEtag(item.ETag);
@@ -86,9 +92,10 @@ export async function GET(request: NextRequest): Promise<Response> {
         pageActualBytes += size;
         pageEstimatedCountedBytes += countedSizeBytes;
 
-        const trimmedName = prefix && item.Key.startsWith(prefix)
-          ? item.Key.slice(prefix.length)
-          : item.Key;
+        const trimmedName =
+          prefix && item.Key.startsWith(prefix)
+            ? item.Key.slice(prefix.length)
+            : item.Key;
 
         return {
           key: item.Key,
@@ -124,7 +131,7 @@ export async function GET(request: NextRequest): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }
 
@@ -149,6 +156,7 @@ export async function DELETE(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const body: unknown = await request.json();
     const parsed = deleteBodySchema.safeParse(body);
@@ -167,7 +175,8 @@ export async function DELETE(request: Request): Promise<Response> {
       );
     }
 
-    const rawKeys = parsed.data.keys ?? (parsed.data.key ? [parsed.data.key] : []);
+    const rawKeys =
+      parsed.data.keys ?? (parsed.data.key ? [parsed.data.key] : []);
     const uniqueKeys = Array.from(new Set(rawKeys));
     const validatedKeys: string[] = [];
     const failed: DeleteFailureItem[] = [];
@@ -186,8 +195,9 @@ export async function DELETE(request: Request): Promise<Response> {
       }
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
     const deleted: string[] = [];
     const useIfMatch =
       validatedKeys.length === 1 ? parsed.data.ifMatch : undefined;
@@ -206,7 +216,7 @@ export async function DELETE(request: Request): Promise<Response> {
             );
             deleted.push(key);
           } catch (err) {
-            const mapped = mapShelbyError(err);
+            const mapped = mapShelbyError(err, ctx?.credentials);
             failed.push({
               key,
               code: mapped.code,
@@ -224,9 +234,10 @@ export async function DELETE(request: Request): Promise<Response> {
       failed,
     };
 
-    const status = deleted.length === 0 && failed.length > 0 ? failed[0].status : 200;
+    const status =
+      deleted.length === 0 && failed.length > 0 ? failed[0].status : 200;
     return jsonNoStore(response, { status });
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

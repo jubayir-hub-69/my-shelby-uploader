@@ -3,12 +3,9 @@ import "server-only";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { cookies } from "next/headers";
 
-import {
-  getRuntimeMode,
-  getShelbyEnvDiagnostics,
-  getStudioAuthConfig,
-} from "./env";
+import { getRuntimeMode, getStudioAuthConfig } from "./env";
 import { jsonNoStore } from "./errors";
+import { resolveRequestShelbyConfig } from "./session";
 import type { AuthStatusResponse } from "./types";
 
 export const STUDIO_SESSION_COOKIE = "shelby_studio_session";
@@ -93,27 +90,62 @@ export async function isRequestAuthenticated(): Promise<boolean> {
 
 export async function getAuthStatus(): Promise<AuthStatusResponse> {
   const auth = getStudioAuthConfig();
-  const diag = getShelbyEnvDiagnostics();
-  const authenticated = await isRequestAuthenticated();
+  const resolved = await resolveRequestShelbyConfig();
+  const runtimeMode = getRuntimeMode();
 
+  // BYOK users own their own bucket via encrypted HttpOnly cookie:
+  // never locked by server-.env access tokens or read-only demo mode.
+  if (resolved.source === "byok") {
+    return {
+      authRequired: false,
+      authenticated: true,
+      readOnly: false,
+      unprotectedProduction: false,
+      configured: true,
+      runtimeMode,
+    };
+  }
+
+  // Disconnected multi-user state: ready to connect via BYOK form; never unprotectedProduction.
+  if (resolved.source === "none") {
+    return {
+      authRequired: false,
+      authenticated: true,
+      readOnly: false,
+      unprotectedProduction: false,
+      configured: false,
+      runtimeMode,
+    };
+  }
+
+  // Server .env fallback mode: honors SHELBY_STUDIO_ACCESS_TOKEN & SHELBY_STUDIO_READ_ONLY.
+  const authenticated = await isRequestAuthenticated();
   return {
     authRequired: auth.accessToken !== null,
     authenticated,
     readOnly: auth.readOnly,
     unprotectedProduction:
       auth.isProduction && !auth.accessToken && !auth.readOnly,
-    configured: diag.configured,
-    runtimeMode: getRuntimeMode(),
+    configured: true,
+    runtimeMode,
   };
 }
 
 /**
  * DAL security guard executed at the entry of every /api/shelby/* Route Handler.
- * Returns a ready Response (401/403) when blocked, or null when permitted.
+ * - BYOK cookie sessions ("byok") own their own bucket and always get full read/write access.
+ * - Server .env fallback ("env") enforces SHELBY_STUDIO_ACCESS_TOKEN & SHELBY_STUDIO_READ_ONLY.
+ * - Unconnected ("none") returns null here so route handlers report a clean disconnected state.
  */
 export async function assertStudioAccess(options?: {
   write?: boolean;
 }): Promise<Response | null> {
+  const resolved = await resolveRequestShelbyConfig();
+
+  if (resolved.source !== "env") {
+    return null;
+  }
+
   const auth = getStudioAuthConfig();
 
   if (auth.accessToken) {
@@ -125,7 +157,7 @@ export async function assertStudioAccess(options?: {
             code: "STUDIO_AUTH_REQUIRED",
             message: "Workspace passcode required to access Shelby Studio API.",
             status: 401,
-            fix: "Unlock the workspace with SHELBY_STUDIO_ACCESS_TOKEN.",
+            fix: "Unlock the workspace with SHELBY_STUDIO_ACCESS_TOKEN, or connect your own Shelby bucket.",
           },
         },
         { status: 401 },
@@ -139,9 +171,9 @@ export async function assertStudioAccess(options?: {
         error: {
           code: "READ_ONLY_MODE",
           message:
-            "This Shelby Studio instance is running in Read-Only Demo mode (SHELBY_STUDIO_READ_ONLY=true).",
+            "This shared server bucket is in Read-Only mode (SHELBY_STUDIO_READ_ONLY=true).",
           status: 403,
-          fix: "Unset SHELBY_STUDIO_READ_ONLY (or set it to false) on a private deployment to enable uploads, deletes, and active probes.",
+          fix: "Connect your own Shelby bucket for full read/write access, or unset SHELBY_STUDIO_READ_ONLY on a private host.",
         },
       },
       { status: 403 },

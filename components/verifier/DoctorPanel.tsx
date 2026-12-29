@@ -7,7 +7,6 @@ import {
   CheckCircle2,
   Clock,
   Copy,
-  Cpu,
   FlaskConical,
   Info,
   Lock,
@@ -89,7 +88,6 @@ function hasPlainText401Failure(checks: DoctorCheckItem[]): boolean {
 export function DoctorPanel({
   bucket,
   endpoint,
-  capabilities,
   readOnly,
   doctorReport,
   onDoctorUpdated,
@@ -150,7 +148,6 @@ export function DoctorPanel({
     };
   }, [doctorReport, onDoctorUpdated]);
 
-  const effectiveCapabilities = doctorReport?.capabilities ?? capabilities;
   const effectiveEndpoint = doctorReport?.endpoint ?? endpoint;
   const checks = doctorReport?.checks ?? [];
   const show401Guidance = hasPlainText401Failure(checks);
@@ -343,75 +340,35 @@ export function DoctorPanel({
           </button>
         </div>
 
-        {/* Summary Telemetry Strip */}
-        <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-          <div className="rounded-lg border border-border-subtle bg-surface-2 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
-              <Server className="h-3.5 w-3.5" aria-hidden="true" />
-              Active Bucket &amp; Scope
-            </div>
-            <p className="mt-1 truncate font-mono text-sm font-semibold text-primary">
-              {bucket || doctorReport?.configuredBucket || "Not configured"}
-            </p>
-            <p className="mt-0.5 text-xs text-secondary">
-              Key scope:{" "}
-              <span className="font-mono text-primary">
-                {doctorReport?.keyScope === "project"
-                  ? "Whole-project"
-                  : doctorReport?.keyScope === "single-bucket"
-                    ? "Single-bucket"
-                    : "Undetected"}
-              </span>
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-border-subtle bg-surface-2 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
-              <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-              Host Clock Skew
-            </div>
-            <p className="mt-1 font-mono text-sm font-semibold tabular-nums text-primary">
+        {/* Compact Metadata Strip */}
+        <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 rounded-lg border border-border-subtle bg-surface-2 px-3.5 py-2.5 text-xs text-secondary">
+          <span className="inline-flex items-center gap-1.5">
+            <Server className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            <strong className="font-mono text-primary">
+              {bucket || doctorReport?.configuredBucket || "Unconfigured"}
+            </strong>
+          </span>
+          <span className="text-muted">·</span>
+          <span className="inline-flex items-center gap-1.5 font-mono tabular-nums">
+            <Clock className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
+            Clock skew:{" "}
+            <strong className="text-primary">
               {doctorReport?.clockSkewSeconds != null
-                ? `${doctorReport.clockSkewSeconds >= 0 ? "+" : ""}${doctorReport.clockSkewSeconds} s`
+                ? `${doctorReport.clockSkewSeconds >= 0 ? "+" : ""}${doctorReport.clockSkewSeconds}s`
                 : "—"}
-            </p>
-            <p className="mt-0.5 text-xs text-secondary">
-              SigV4 requires &lt; 900 s (15 min)
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-border-subtle bg-surface-2 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
-              <Cpu className="h-3.5 w-3.5" aria-hidden="true" />
-              Runtime Mode
-            </div>
-            <p className="mt-1 font-mono text-sm font-semibold text-primary">
-              {effectiveCapabilities.runtimeMode === "vercel"
-                ? "Vercel Serverless"
-                : "Self-Hosted Node.js"}
-            </p>
-            <p className="mt-0.5 text-xs tabular-nums text-secondary">
-              Node {effectiveCapabilities.nodeVersion} · Single cap{" "}
-              {formatBytes(effectiveCapabilities.maxSingleUploadBytes)}
-            </p>
-          </div>
-
-          <div className="rounded-lg border border-border-subtle bg-surface-2 p-3.5">
-            <div className="flex items-center gap-1.5 text-xs font-medium text-muted">
-              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              Security &amp; Concurrency
-            </div>
-            <p className="mt-1 text-sm font-semibold text-primary">
-              {effectiveCapabilities.readOnly ? "Read-Only" : "Read / Write"} ·{" "}
-              {effectiveCapabilities.authRequired ? "Passcode Gate" : "Open Local"}
-            </p>
-            <p className="mt-0.5 text-xs tabular-nums text-secondary">
-              Multipart:{" "}
-              {effectiveCapabilities.multipartSupported
-                ? `10–64 MiB (≤ ${formatBytes(effectiveCapabilities.maxBrowserMultipartBytes)})`
-                : "CLI fallback"}
-            </p>
-          </div>
+            </strong>
+          </span>
+          <span className="text-muted">·</span>
+          <span>
+            Scope:{" "}
+            <strong className="font-mono text-primary">
+              {doctorReport?.keyScope === "project"
+                ? "Project"
+                : doctorReport?.keyScope === "single-bucket"
+                  ? "Bucket"
+                  : "—"}
+            </strong>
+          </span>
         </div>
 
         {/* Fetch Error Alert */}
@@ -553,58 +510,6 @@ export function DoctorPanel({
                   </div>
                 </div>
               ))}
-
-              {/* Explicit Runtime Mode diagnostic row */}
-              <div className="rounded-lg border border-border-subtle bg-surface-2 p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="mt-0.5">
-                      <StatusIcon
-                        status={
-                          effectiveCapabilities.unprotectedProduction
-                            ? "warn"
-                            : "pass"
-                        }
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <h3 className="text-sm font-semibold text-primary">
-                          Runtime Mode &amp; Upload Limits
-                        </h3>
-                        <span
-                          className={cn(
-                            "inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium uppercase tracking-wide",
-                            statusPillClasses(
-                              effectiveCapabilities.unprotectedProduction
-                                ? "warn"
-                                : "pass",
-                            ),
-                          )}
-                        >
-                          {effectiveCapabilities.runtimeMode}
-                        </span>
-                      </div>
-                      <p className="text-sm text-secondary">
-                        {effectiveCapabilities.runtimeMode === "vercel"
-                          ? `Vercel Serverless mode active: single-part uploads capped at ${formatBytes(effectiveCapabilities.maxSingleUploadBytes)} (4.5 MB function payload margin). Larger files use CLI/rclone or self-hosted Node.js.`
-                          : `Self-Hosted Node.js (${effectiveCapabilities.nodeVersion}): single-part ≤ ${formatBytes(effectiveCapabilities.maxSingleUploadBytes)}, browser multipart ${formatBytes(effectiveCapabilities.minPartBytes)}–${formatBytes(effectiveCapabilities.maxPartBytes)} parts (≤ ${effectiveCapabilities.maxParts.toLocaleString()} parts / ${formatBytes(effectiveCapabilities.maxBrowserMultipartBytes)}).`}
-                      </p>
-                      {effectiveCapabilities.unprotectedProduction && (
-                        <p className="rounded-md border border-status-warning-border bg-status-warning-bg px-2.5 py-1.5 text-xs text-status-warning">
-                          Production deployment without{" "}
-                          <code className="font-mono">SHELBY_STUDIO_ACCESS_TOKEN</code> or{" "}
-                          <code className="font-mono">SHELBY_STUDIO_READ_ONLY=true</code>. Set a
-                          studio passcode before sharing this URL publicly.
-                        </p>
-                      )}
-                    </div>
-                  </div>
-                  <div className="text-right font-mono text-xs tabular-nums text-muted">
-                    Media queue: max {effectiveCapabilities.mediaConcurrencyLimit}
-                  </div>
-                </div>
-              </div>
             </>
           )}
         </div>
@@ -633,17 +538,8 @@ export function DoctorPanel({
               </span>
             </div>
             <p className="text-sm text-secondary">
-              Writes one real 4 KiB test payload to{" "}
-              <code className="rounded bg-surface-3 px-1.5 py-0.5 font-mono text-xs text-primary">
-                _shelby_studio_probe/&lt;uuid&gt;.bin
-              </code>
-              , measures real Shelby S3 Gateway timings (Clay-commit{" "}
-              <code className="font-mono text-xs">PUT</code>, immediate{" "}
-              <code className="font-mono text-xs">HEAD</code> + MD5 match,{" "}
-              <code className="font-mono text-xs">Range 206</code>, Presigned{" "}
-              <code className="font-mono text-xs">HEAD</code>, listing lag), and deletes it in a{" "}
-              <code className="font-mono text-xs">finally</code> block via single-key{" "}
-              <code className="font-mono text-xs">DeleteObjectCommand</code>.
+              Writes a temporary 4 KiB payload to measure real PUT, HEAD, Range 206, presign, and
+              listing timings, then deletes it immediately.
             </p>
           </div>
 
@@ -686,17 +582,10 @@ export function DoctorPanel({
           </div>
         )}
 
-        {/* Free-tier 10 MiB ephemeral accounting note */}
-        <div className="mt-4 flex items-start gap-2.5 rounded-lg border border-border-subtle bg-surface-2 p-3.5 text-xs text-secondary">
-          <Info className="mt-0.5 h-4 w-4 shrink-0 text-accent-coral" aria-hidden="true" />
-          <p>
-            <strong className="text-primary">Free-tier 10 MiB ephemeral note:</strong> Shelby counts
-            each stored object as at least 10 MiB for storage quota accounting. The probe deletes
-            its 4 KiB object immediately after measuring, and hourly storage snapshots clear deleted
-            objects on the next cycle. All latency numbers are live measurements from your Shelby
-            endpoint — never simulated or hardcoded benchmarks.
-          </p>
-        </div>
+        <p className="mt-3 text-xs text-muted">
+          Live measurements only — cleaned up automatically via single-key{" "}
+          <code className="font-mono">DeleteObjectCommand</code>.
+        </p>
 
         {/* Probe Error */}
         {probeError && (

@@ -592,15 +592,12 @@ export function MediaStudioView({
 
   return (
     <div className="space-y-6">
-      <header className="space-y-1.5">
-        <h1 className="text-2xl font-semibold tracking-tight text-primary">
-          Media Studio — Visual Asset Composer &amp; Attribution Stamp
+      <header className="space-y-1">
+        <h1 className="text-xl font-semibold tracking-tight text-primary">
+          Media Studio
         </h1>
-        <p className="max-w-3xl text-sm text-secondary">
-          Compose high-DPI release graphics, dataset cards, or captioned visuals locally in HTML5
-          Canvas with an optional visible attribution stamp, then download or publish straight to
-          Shelby S3 with real <code className="font-mono text-xs text-primary">Content-MD5</code>{" "}
-          verification.
+        <p className="text-sm text-secondary">
+          Compose captioned visuals and attribution stamps, then download or upload directly to Shelby S3.
         </p>
       </header>
 
@@ -729,8 +726,7 @@ export function MediaStudioView({
                 </h2>
               </div>
               <span className="font-mono text-xs tabular-nums text-muted">
-                Single-part cap: {formatBytes(capabilities.maxSingleUploadBytes)} (
-                {capabilities.runtimeMode})
+                Max {formatBytes(capabilities.maxSingleUploadBytes)}
               </span>
             </div>
 

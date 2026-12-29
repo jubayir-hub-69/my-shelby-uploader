@@ -4,7 +4,9 @@ import type { NextRequest } from "next/server";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -25,6 +27,7 @@ export async function GET(request: NextRequest): Promise<Response> {
   const denied = await assertStudioAccess();
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const rawKey = request.nextUrl.searchParams.get("key") ?? "";
     const keyCheck = validateExistingKey(rawKey);
@@ -41,8 +44,10 @@ export async function GET(request: NextRequest): Promise<Response> {
       );
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(
+      ctx,
       request.nextUrl.searchParams.get("bucket"),
     );
 
@@ -82,6 +87,6 @@ export async function GET(request: NextRequest): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

@@ -36,7 +36,8 @@
 
 ## Core Capabilities
 
-- **Live Bucket Explorer & Prefix Navigator** — Hierarchical prefix browsing (`ListObjectsV2`, `Delimiter: "/"`), breadcrumbs, cursor pagination (`<= 1,000` keys/page), project-key bucket switcher (`ListBuckets`), optimistic `"Committed · Indexing"` listing-lag reconciliation, safe single-key deletes (`DeleteObjectCommand`), and Free-tier `10 MiB`-minimum counted storage awareness.
+- **Stateless Multi-User BYOK Sessions (1,000+ Concurrent Users)** — Anyone can connect their own Shelby bucket directly in the browser (`Connect Bucket` -> live verified via `HeadBucket` + `ListBuckets`). Credentials are encrypted with **AES-256-GCM** into an `HttpOnly; SameSite=Lax` cookie (`shelby_studio_creds`) with strict per-user client isolation — zero database needed and zero secrets exposed to client JS. Also supports automatic local `.env.local` fallback for single-user self-hosting.
+- **Live Bucket Explorer & Prefix Navigator** — Hierarchical prefix browsing (`ListObjectsV2`, `Delimiter: "/"`), breadcrumbs, cursor pagination (`<= 1,000` keys/page), project-key bucket switcher (`ListBuckets`), optimistic `"Indexing"` listing-lag reconciliation, safe single-key deletes (`DeleteObjectCommand`), and compact Free-tier storage meter.
 - **Universal Multi-File & Multipart Uploader** — Drag-and-drop AI datasets (`.parquet`, `.csv`, `.jsonl`), model checkpoints, archives, and media with real `Content-MD5` verification, `If-None-Match: *` Create-Only mode, `x-amz-meta-*` editor with live `<= 2 KB` meter, key validation (`<= 958` bytes + hard-reject `.`/`..` segments), AI/ML metadata presets, and `10–64 MiB` multipart uploads (`<= 3,000` parts, up to `~187.5 GiB` self-hosted) with guaranteed `AbortMultipartUpload` on cancel/error.
 - **Object Inspector & `503`-Safe Preview** — `HeadObject` metadata inspection (`ETag`, `Content-Length`, `x-amz-meta-*`, `x-amz-request-id`, SSE-S3 & Clay 10+6 facts). Images/video/audio stream via short-lived presigned GET URLs (`max 3` concurrent loads, click-to-load Range 206 media); text/JSON/JSONL/CSV/Markdown stream a capped `256 KiB` slice through the server (zero cross-origin browser `fetch()`).
 - **One-Click Share Hub (Object + Folder Shares)** — Expiring `GET` / `HEAD` presigned object links (`1s` to `7d`, optional `ResponseContentDisposition: attachment`) AND Shelby **Folder Share** links (`/_auth/folder` -> `__Host-Shelby-Folder-Access` cookie) for any non-empty prefix.
@@ -112,12 +113,14 @@ Fill in `.env.local` (never commit `.env.local` and **never prefix secrets with 
 
 | Variable | Required | Default / Example | Purpose |
 | :--- | :---: | :--- | :--- |
-| `SHELBY_ACCESS_KEY_ID` | Yes | `SHLB_...` | Public S3 Access Key ID from `console.shelby.xyz` |
-| `SHELBY_SECRET_ACCESS_KEY` | Yes | `...` | Server-only S3 signing secret (never sent to browser) |
-| `SHELBY_BUCKET` | Yes | `my-first-shelby-bucket` | Default bucket targeted on startup |
+| `SHELBY_SESSION_SECRET` | Recommended (Multi-User Prod) | 32+ char random secret | AES-256-GCM encryption key for stateless multi-user BYOK `HttpOnly` session cookies (`shelby_studio_creds`) |
+| `SHELBY_ACCESS_KEY_ID` | Optional (Local/Single-Tenant) | `SHLB_...` | Optional server-side fallback S3 Access Key ID (used automatically when no BYOK cookie is active) |
+| `SHELBY_SECRET_ACCESS_KEY` | Optional (Local/Single-Tenant) | `...` | Optional server-side fallback S3 signing secret (never sent to browser) |
+| `SHELBY_BUCKET` | Optional (Local/Single-Tenant) | `my-first-shelby-bucket` | Optional default bucket for server `.env` mode |
 | `SHELBY_S3_ENDPOINT` | No | `https://s3.beta.shelby.xyz` | Shelby S3-compatible gateway URL |
-| `SHELBY_STUDIO_ACCESS_TOKEN` | Recommended (Prod) | Strong random secret | Enables workspace passcode gate (`HttpOnly; Secure; SameSite=Lax` cookie via `/api/shelby/auth`) |
-| `SHELBY_STUDIO_READ_ONLY` | Optional (Demos) | `false` (`true` locks writes) | Returns `403` on uploads, deletes, and active probes; displays `Read-Only Demo` badge |
+| `SHELBY_ALLOW_CUSTOM_ENDPOINTS` | No | `false` | Set `true` only if permitting non-`*.shelby.xyz` self-hosted gateway URLs (private IPs always blocked) |
+| `SHELBY_STUDIO_ACCESS_TOKEN` | Optional (Shared Server Key) | Strong random secret | Passcode gate protecting shared server `.env` deployments (`HttpOnly` cookie via `/api/shelby/auth`) |
+| `SHELBY_STUDIO_READ_ONLY` | Optional (Shared Server Key) | `false` | Locks writes on shared server `.env` deployments (never locks BYOK users who connected their own key) |
 | `NEXT_PUBLIC_APP_URL` | Optional | `https://my-shelby-uploader.vercel.app` | Canonical origin for SEO & OpenGraph metadata |
 
 ### 3. Run Locally & Verify with Shelby Doctor
@@ -138,9 +141,9 @@ Because Shelby has no browser CORS or presigned `PUT` uploads, all writes pass t
 | :--- | :--- | :--- |
 | **Explorer, Inspector, Preview, Share, Verify, Doctor, Snippets** | Full support for buckets & objects of any size | Full support for buckets & objects of any size |
 | **Browser Upload Ceiling** | **Up to `~187.5 GiB`** via `10–64 MiB` streaming multipart (`<= 3,000` parts); files `> 187.5 GiB` hand off to CLI/rclone snippet | **`<= 4 MiB` safe cap** (Vercel enforces a strict 4.5 MB serverless request payload limit); larger files trigger 1-click CLI/rclone upload snippet |
-| **Recommended Access Control** | Set `SHELBY_STUDIO_ACCESS_TOKEN` (and/or reverse-proxy OAuth) | Set `SHELBY_STUDIO_READ_ONLY=true` for public demos, or `SHELBY_STUDIO_ACCESS_TOKEN` for private access |
+| **Recommended Public Setup** | Set `SHELBY_SESSION_SECRET` (multi-user BYOK, zero server bucket keys needed) or `SHELBY_STUDIO_ACCESS_TOKEN` for private team bucket | Set `SHELBY_SESSION_SECRET` ONLY (multi-user BYOK — every visitor connects their own Shelby bucket with full read/write!) |
 
-> **Security Warning:** Next.js Route Handlers are public HTTP endpoints backed by your server-side Shelby key. In production (`NODE_ENV=production`), Shelby Studio displays a warning banner unless either `SHELBY_STUDIO_ACCESS_TOKEN` or `SHELBY_STUDIO_READ_ONLY=true` is configured.
+> **Multi-User Security:** To host a public multi-user Shelby Studio (like `my-shelby-uploader.vercel.app`), set **only `SHELBY_SESSION_SECRET`** — omit `SHELBY_ACCESS_KEY_ID` / `SHELBY_SECRET_ACCESS_KEY` on the host so every visitor securely connects their own Shelby bucket via an AES-256-GCM encrypted `HttpOnly` cookie with zero shared state.
 
 ### Self-Hosted Production (Node.js)
 

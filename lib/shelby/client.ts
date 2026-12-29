@@ -3,12 +3,16 @@ import "server-only";
 import { createHash } from "node:crypto";
 import { ListBucketsCommand, S3Client } from "@aws-sdk/client-s3";
 
-import { getShelbyCredentialsOrNull, type ShelbyCredentials } from "./env";
+import type { ShelbyCredentials } from "./env";
 import {
   ShelbyAppError,
   ShelbyPlainText401Error,
   withShelbyRetry,
 } from "./errors";
+import {
+  resolveRequestShelbyConfig,
+  type ActiveShelbySource,
+} from "./session";
 import {
   SHELBY_REGION,
   type BucketInfo,
@@ -17,28 +21,68 @@ import {
 } from "./types";
 import { isValidBucketName } from "./validation";
 
-interface CachedClientEntry {
+export interface RequestShelbyContext {
+  source: ActiveShelbySource;
+  credentials: ShelbyCredentials;
   fingerprint: string;
+}
+
+interface CachedClientEntry {
   client: S3Client;
+  expiresAt: number;
 }
 
 interface CachedBucketsEntry {
-  fingerprint: string;
-  expiresAt: number;
   buckets: BucketInfo[];
   requestId?: string;
+  expiresAt: number;
 }
 
+const MAX_CACHED_TENANTS = 32;
+const TENANT_CACHE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+
 const globalForShelby = globalThis as typeof globalThis & {
-  __shelbyS3Cache?: CachedClientEntry;
-  __shelbyBucketsCache?: CachedBucketsEntry;
+  __shelbyTenantClients?: Map<string, CachedClientEntry>;
+  __shelbyTenantBuckets?: Map<string, CachedBucketsEntry>;
 };
 
-const BUCKET_CACHE_TTL_MS = 30_000;
+function getClientCache(): Map<string, CachedClientEntry> {
+  if (!globalForShelby.__shelbyTenantClients) {
+    globalForShelby.__shelbyTenantClients = new Map();
+  }
+  return globalForShelby.__shelbyTenantClients;
+}
 
-function computeCredentialFingerprint(creds: ShelbyCredentials): string {
+function getBucketsCache(): Map<string, CachedBucketsEntry> {
+  if (!globalForShelby.__shelbyTenantBuckets) {
+    globalForShelby.__shelbyTenantBuckets = new Map();
+  }
+  return globalForShelby.__shelbyTenantBuckets;
+}
+
+function pruneAndBoundCache<T extends { expiresAt: number }>(
+  cache: Map<string, T>,
+  now: number,
+  onEvict?: (entry: T) => void,
+): void {
+  for (const [k, entry] of cache.entries()) {
+    if (entry.expiresAt <= now) {
+      cache.delete(k);
+      onEvict?.(entry);
+    }
+  }
+  while (cache.size >= MAX_CACHED_TENANTS) {
+    const oldestKey = cache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const evicted = cache.get(oldestKey);
+    cache.delete(oldestKey);
+    if (evicted) onEvict?.(evicted);
+  }
+}
+
+export function computeCredentialFingerprint(creds: ShelbyCredentials): string {
   return createHash("sha256")
-    .update(`${creds.endpoint}|${creds.accessKeyId}|${creds.secretAccessKey}`)
+    .update(`${creds.accessKeyId}\0${creds.secretAccessKey}\0${creds.endpoint}`)
     .digest("hex");
 }
 
@@ -56,7 +100,9 @@ async function readStreamToText(body: unknown): Promise<string> {
     const chunks: Buffer[] = [];
     for await (const chunk of body as AsyncIterable<Uint8Array | string>) {
       chunks.push(
-        typeof chunk === "string" ? Buffer.from(chunk, "utf8") : Buffer.from(chunk),
+        typeof chunk === "string"
+          ? Buffer.from(chunk, "utf8")
+          : Buffer.from(chunk),
       );
     }
     return Buffer.concat(chunks).toString("utf8");
@@ -73,6 +119,7 @@ interface RawHttpResponseLike {
 /**
  * Intercepts Shelby's plain-text HTTP 401 responses before AWS SDK v3's S3 XML
  * deserializer throws an opaque "XML parse error".
+ * Uses priority: "low" so it runs inner to deserializerMiddleware.
  */
 function attachPlainText401Middleware(client: S3Client): void {
   client.middlewareStack.add(
@@ -100,38 +147,12 @@ function attachPlainText401Middleware(client: S3Client): void {
   );
 }
 
-export function requireShelbyCredentials(): ShelbyCredentials {
-  const creds = getShelbyCredentialsOrNull();
-  if (!creds) {
-    throw new ShelbyAppError({
-      code: "SHELBY_NOT_CONFIGURED",
-      message:
-        "Shelby credentials are missing or still set to placeholders in server environment variables.",
-      status: 503,
-      fix: "Set SHELBY_ACCESS_KEY_ID (SHLB…), SHELBY_SECRET_ACCESS_KEY, and SHELBY_BUCKET in .env.local from console.shelby.xyz.",
-    });
-  }
-  return creds;
-}
-
-export function getShelbyClient(): {
-  s3: S3Client;
-  defaultBucket: string;
-  endpoint: string;
-  fingerprint: string;
-} {
-  const creds = requireShelbyCredentials();
-  const fingerprint = computeCredentialFingerprint(creds);
-
-  if (globalForShelby.__shelbyS3Cache?.fingerprint === fingerprint) {
-    return {
-      s3: globalForShelby.__shelbyS3Cache.client,
-      defaultBucket: creds.bucket,
-      endpoint: creds.endpoint,
-      fingerprint,
-    };
-  }
-
+/**
+ * Creates a fresh, Shelby-compliant S3Client for the given credentials.
+ * Used both for ephemeral credential verification in /api/shelby/session
+ * and for populating the bounded per-tenant cache.
+ */
+export function createShelbyS3Client(creds: ShelbyCredentials): S3Client {
   const client = new S3Client({
     endpoint: creds.endpoint,
     region: SHELBY_REGION,
@@ -147,39 +168,104 @@ export function getShelbyClient(): {
   });
 
   attachPlainText401Middleware(client);
+  return client;
+}
 
-  globalForShelby.__shelbyS3Cache = { fingerprint, client };
+/**
+ * Resolves the active caller's isolated Shelby context (BYOK encrypted cookie -> server .env fallback).
+ * Throws 503 SHELBY_NOT_CONFIGURED when neither is connected.
+ */
+export async function requireRequestShelbyContext(): Promise<RequestShelbyContext> {
+  const resolved = await resolveRequestShelbyConfig();
+  if (resolved.source === "none") {
+    throw new ShelbyAppError({
+      code: "SHELBY_NOT_CONFIGURED",
+      message:
+        "No Shelby bucket is connected yet. Connect your bucket with your Shelby access key to continue.",
+      status: 503,
+      fix: "Get a free 10 GiB bucket and Access Key (SHLB…) at console.shelby.xyz and connect it in Shelby Studio.",
+    });
+  }
+
   return {
-    s3: client,
-    defaultBucket: creds.bucket,
-    endpoint: creds.endpoint,
-    fingerprint,
+    source: resolved.source,
+    credentials: resolved.credentials,
+    fingerprint: computeCredentialFingerprint(resolved.credentials),
   };
 }
 
-export async function listReachableBuckets(options?: {
-  bypassCache?: boolean;
-}): Promise<BucketsResponse> {
-  const { s3, defaultBucket, fingerprint } = getShelbyClient();
+/**
+ * Returns an S3Client strictly isolated to ctx.fingerprint from a bounded
+ * multi-tenant cache (max 32 entries, 2 min TTL). Never shares clients across users.
+ */
+export function getShelbyClient(ctx: RequestShelbyContext): {
+  s3: S3Client;
+  defaultBucket: string;
+  endpoint: string;
+  fingerprint: string;
+  source: ActiveShelbySource;
+} {
+  const cache = getClientCache();
   const now = Date.now();
+  const existing = cache.get(ctx.fingerprint);
 
-  if (
-    !options?.bypassCache &&
-    globalForShelby.__shelbyBucketsCache &&
-    globalForShelby.__shelbyBucketsCache.fingerprint === fingerprint &&
-    globalForShelby.__shelbyBucketsCache.expiresAt > now
-  ) {
-    const cached = globalForShelby.__shelbyBucketsCache;
+  if (existing && existing.expiresAt > now) {
+    // Refresh LRU recency
+    cache.delete(ctx.fingerprint);
+    cache.set(ctx.fingerprint, existing);
+    return {
+      s3: existing.client,
+      defaultBucket: ctx.credentials.bucket,
+      endpoint: ctx.credentials.endpoint,
+      fingerprint: ctx.fingerprint,
+      source: ctx.source,
+    };
+  }
+
+  if (existing) {
+    cache.delete(ctx.fingerprint);
+  }
+  pruneAndBoundCache(cache, now);
+
+  const client = createShelbyS3Client(ctx.credentials);
+  cache.set(ctx.fingerprint, {
+    client,
+    expiresAt: now + TENANT_CACHE_TTL_MS,
+  });
+
+  return {
+    s3: client,
+    defaultBucket: ctx.credentials.bucket,
+    endpoint: ctx.credentials.endpoint,
+    fingerprint: ctx.fingerprint,
+    source: ctx.source,
+  };
+}
+
+export async function listReachableBuckets(
+  ctx: RequestShelbyContext,
+  options?: { bypassCache?: boolean },
+): Promise<BucketsResponse> {
+  const { s3, defaultBucket, fingerprint } = getShelbyClient(ctx);
+  const cache = getBucketsCache();
+  const now = Date.now();
+  const cached = cache.get(fingerprint);
+
+  if (!options?.bypassCache && cached && cached.expiresAt > now) {
+    const bucketsWithDefault = cached.buckets.map((b) => ({
+      ...b,
+      isDefault: b.name === defaultBucket,
+    }));
     const scope: KeyScope =
-      cached.buckets.length > 1
+      bucketsWithDefault.length > 1
         ? "project"
-        : cached.buckets.length === 1
+        : bucketsWithDefault.length === 1
           ? "single-bucket"
           : "unknown";
     return {
       defaultBucket,
       scope,
-      buckets: cached.buckets,
+      buckets: bucketsWithDefault,
       requestId: cached.requestId,
     };
   }
@@ -199,12 +285,15 @@ export async function listReachableBuckets(options?: {
     });
 
   const requestId = res.$metadata.requestId;
-  globalForShelby.__shelbyBucketsCache = {
-    fingerprint,
-    expiresAt: now + BUCKET_CACHE_TTL_MS,
+  if (cached) {
+    cache.delete(fingerprint);
+  }
+  pruneAndBoundCache(cache, now);
+  cache.set(fingerprint, {
     buckets,
     requestId,
-  };
+    expiresAt: now + TENANT_CACHE_TTL_MS,
+  });
 
   const scope: KeyScope =
     buckets.length > 1
@@ -222,15 +311,16 @@ export async function listReachableBuckets(options?: {
 }
 
 /**
- * Resolves the target bucket safely:
- * - Defaults to SHELBY_BUCKET with zero extra network round-trips.
+ * Resolves the target bucket safely for this isolated caller context:
+ * - Defaults to the caller's connected bucket with zero extra network round-trips.
  * - If a different bucket is requested (Whole-project key switcher), verifies it
- *   against the key's reachable ListBuckets allowlist.
+ *   against this caller's own ListBuckets allowlist.
  */
-export async function resolveAuthorizedBucket(
+export async function resolveAllowedBucket(
+  ctx: RequestShelbyContext,
   requestedBucket?: string | null,
 ): Promise<string> {
-  const { defaultBucket } = getShelbyClient();
+  const defaultBucket = ctx.credentials.bucket;
   const candidate = requestedBucket?.trim();
   if (!candidate || candidate === defaultBucket) {
     return defaultBucket;
@@ -244,16 +334,18 @@ export async function resolveAuthorizedBucket(
     });
   }
 
-  const { buckets } = await listReachableBuckets();
+  const { buckets } = await listReachableBuckets(ctx);
   const allowed = buckets.some((b) => b.name === candidate);
   if (!allowed) {
     throw new ShelbyAppError({
       code: "BUCKET_NOT_IN_SCOPE",
-      message: `Bucket "${candidate}" is not reachable by the configured Shelby access key.`,
+      message: `Bucket "${candidate}" is not reachable by this Shelby access key.`,
       status: 403,
-      fix: "Select a bucket listed by your access key or switch to a project-scoped key.",
+      fix: "Select a bucket owned by this access key or connect a project-scoped key.",
     });
   }
 
   return candidate;
 }
+
+export const resolveAuthorizedBucket = resolveAllowedBucket;

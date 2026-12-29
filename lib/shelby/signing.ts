@@ -1,16 +1,13 @@
 import "server-only";
 
-import {
-  GetObjectCommand,
-  HeadObjectCommand,
-  type S3Client,
-} from "@aws-sdk/client-s3";
+import { GetObjectCommand, HeadObjectCommand } from "@aws-sdk/client-s3";
 import {
   getSignedUrl,
   S3RequestPresigner,
 } from "@aws-sdk/s3-request-presigner";
 import { formatUrl } from "@aws-sdk/util-format-url";
 
+import { getShelbyClient, type RequestShelbyContext } from "./client";
 import { ShelbyAppError } from "./errors";
 import type {
   FolderShareResponse,
@@ -25,7 +22,6 @@ import {
 } from "./validation";
 
 export interface PresignObjectParams {
-  s3: S3Client;
   bucket: string;
   key: string;
   method: PresignMethod;
@@ -37,14 +33,16 @@ export interface PresignObjectParams {
 }
 
 /**
- * Signs a read-only GET or HEAD presigned object URL for Shelby.
- * Requires an S3Client with region: "default", forcePathStyle: true,
- * and responseChecksumValidation: "WHEN_REQUIRED".
+ * Signs a read-only GET or HEAD presigned object URL for Shelby using the
+ * caller's isolated RequestShelbyContext (region: "default", forcePathStyle: true,
+ * responseChecksumValidation: "WHEN_REQUIRED").
  */
 export async function presignObjectUrl(
+  ctx: RequestShelbyContext,
   params: PresignObjectParams,
 ): Promise<PresignResponse> {
-  const { s3, bucket, key, method, expiresIn, download = false } = params;
+  const { bucket, key, method, expiresIn, download = false } = params;
+  const { s3 } = getShelbyClient(ctx);
 
   if (!canPresignKey(key)) {
     throw new ShelbyAppError({
@@ -114,13 +112,15 @@ export async function presignObjectUrl(
 
 /**
  * Exact Shelby folder-share signing extension (GET /_auth/folder?bucket=...&prefix=...).
- * Mirrors shelby-quickstart/recipes/share-files/server.ts.
+ * Mirrors shelby-quickstart/recipes/share-files/server.ts using the caller's isolated client.
  */
 export async function getSignedFolderUrl(
-  s3: S3Client,
+  ctx: RequestShelbyContext,
   { Bucket, Prefix }: { Bucket: string; Prefix: string },
   { expiresIn = 600 }: { expiresIn?: number } = {},
 ): Promise<FolderShareResponse> {
+  const { s3 } = getShelbyClient(ctx);
+
   const prefixCheck = validateFolderSharePrefix(Prefix);
   if (!prefixCheck.ok) {
     throw new ShelbyAppError({
@@ -143,7 +143,8 @@ export async function getSignedFolderUrl(
   if (endpoint?.protocol !== "https:") {
     throw new ShelbyAppError({
       code: "HTTPS_REQUIRED",
-      message: "Shelby folder shares require an HTTPS endpoint (__Host-Shelby-Folder-Access cookie is Secure).",
+      message:
+        "Shelby folder shares require an HTTPS endpoint (__Host-Shelby-Folder-Access cookie is Secure).",
       status: 400,
     });
   }

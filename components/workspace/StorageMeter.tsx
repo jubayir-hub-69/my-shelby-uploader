@@ -1,7 +1,7 @@
 "use client";
 
 import { useId } from "react";
-import { ExternalLink, HardDrive } from "lucide-react";
+import { ExternalLink, HelpCircle } from "lucide-react";
 
 import { formatBytes } from "@/components/explorer/media-queue";
 import { SHELBY_FREE_TIER_STORAGE_BYTES } from "@/lib/shelby/types";
@@ -32,17 +32,14 @@ export function StorageMeter({
   return (
     <section
       aria-labelledby={labelId}
-      className="rounded-xl border border-border-subtle bg-surface-2 p-3"
+      className="rounded-xl border border-border-subtle bg-surface-2 px-3 py-2.5"
     >
-      <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <HardDrive className="size-3.5 text-accent-coral" aria-hidden="true" />
-          <h2 id={labelId} className="text-xs font-semibold text-primary">
-            Free-Tier Estimate
-          </h2>
-        </div>
-        <span className="font-mono text-[11px] font-medium tabular-nums text-secondary">
-          {percent.toFixed(1)}%
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <h2 id={labelId} className="font-medium text-secondary">
+          Storage
+        </h2>
+        <span className="font-mono font-semibold tabular-nums text-primary">
+          {formatBytes(actualBytes)}
         </span>
       </div>
 
@@ -56,36 +53,35 @@ export function StorageMeter({
         />
       </div>
 
-      <dl className="mt-2.5 grid grid-cols-2 gap-2 text-[11px]">
-        <div>
-          <dt className="text-muted">Counted (10 MiB min)</dt>
-          <dd className="font-mono font-medium tabular-nums text-primary">
-            {formatBytes(estimatedCountedBytes)} / 10 GiB
-          </dd>
-        </div>
-        <div className="text-end">
-          <dt className="text-muted">Actual ({objectCount}{isTruncated ? "+" : ""})</dt>
-          <dd className="font-mono font-medium tabular-nums text-secondary">
-            {formatBytes(actualBytes)}
-          </dd>
-        </div>
-      </dl>
+      <div className="mt-2 flex items-center justify-between gap-2 text-[11px]">
+        <a
+          href="https://console.shelby.xyz"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 font-medium text-secondary transition-colors hover:text-primary"
+        >
+          <span>Console</span>
+          <ExternalLink className="size-3" aria-hidden="true" />
+        </a>
 
-      <p className="mt-2 text-[11px] leading-relaxed text-muted">
-        {isTruncated
-          ? "Listed pages only. Each object/part counts as >= 10 MiB on Free plan."
-          : "Each object/part counts as >= 10 MiB on Free plan (Paid: $20/TiB-mo actual bytes, 3× free egress then $10/TiB)."}
-      </p>
-
-      <a
-        href="https://console.shelby.xyz"
-        target="_blank"
-        rel="noopener noreferrer"
-        className="mt-2.5 inline-flex w-full items-center justify-between rounded-lg border border-border-subtle bg-surface-1 px-2.5 py-1.5 text-[11px] font-medium text-secondary transition-colors hover:border-border-default hover:text-primary"
-      >
-        <span>Billing &amp; Egress in Console</span>
-        <ExternalLink className="size-3" aria-hidden="true" />
-      </a>
+        <details className="group relative">
+          <summary
+            aria-label="Storage quota & pricing info"
+            className="inline-flex cursor-pointer list-none items-center gap-1 text-muted transition-colors hover:text-primary [&::-webkit-details-marker]:hidden"
+          >
+            <span className="font-mono tabular-nums">
+              {percent.toFixed(0)}% of 10 GiB
+            </span>
+            <HelpCircle className="size-3" aria-hidden="true" />
+          </summary>
+          <p className="mt-2 rounded-lg border border-border-subtle bg-surface-1 p-2 text-[11px] leading-relaxed text-secondary">
+            Listed ({objectCount}
+            {isTruncated ? "+" : ""}): ~{formatBytes(estimatedCountedBytes)} counted
+            (10 MiB min/object on Free plan; Paid $20/TiB-mo actual bytes, 3× free
+            egress).
+          </p>
+        </details>
+      </div>
     </section>
   );
 }

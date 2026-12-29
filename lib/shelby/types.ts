@@ -24,9 +24,20 @@ export const SHELBY_IMAGE_PROXY_MAX_BYTES = 10 * 1024 * 1024; // 10 MiB (4 MiB o
 
 export type RuntimeMode = "vercel" | "self-hosted";
 export type KeyScope = "single-bucket" | "project" | "unknown";
+export type SessionSource = "byok" | "env" | "none";
+export type SessionKeyScope = "single-bucket" | "whole-project" | "unknown";
 export type EtagFormat = "md5-single" | "multipart" | "legacy-non-md5" | "unknown";
 export type PresignMethod = "GET" | "HEAD";
 export type DoctorCheckStatus = "pass" | "warn" | "fail" | "skip";
+
+export interface SessionStatusResponse {
+  connected: boolean;
+  source: SessionSource;
+  bucket: string | null;
+  endpoint: string;
+  keyScope?: SessionKeyScope;
+  canDisconnect: boolean;
+}
 
 export interface RuntimeCapabilities {
   runtimeMode: RuntimeMode;

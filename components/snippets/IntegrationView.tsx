@@ -9,7 +9,6 @@ import {
   ExternalLink,
   FolderSync,
   Info,
-  KeyRound,
   RotateCcw,
   ShieldAlert,
   Sparkles,
@@ -308,22 +307,13 @@ export function IntegrationView({
 
   return (
     <div className="space-y-6">
-      <header className="flex flex-wrap items-start justify-between gap-4">
-        <div className="space-y-1.5">
-          <h1 className="text-2xl font-semibold tracking-tight text-primary">
-            Integrate &amp; MCP Snippets
-          </h1>
-          <p className="max-w-3xl text-sm text-secondary">
-            Copy-ready, Shelby-Private-Beta-compliant commands for CLI, Python, Node.js, DuckDB,
-            rclone, and AI coding agents via{" "}
-            <code className="font-mono text-xs text-primary">@shelby-protocol/mcp</code>.
-          </p>
-        </div>
-
-        <span className="inline-flex items-center gap-1.5 rounded-full border border-status-success-border bg-status-success-bg px-3 py-1 text-xs font-medium text-status-success">
-          <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-          Zero-Secret Output ($SHELBY_* env vars only)
-        </span>
+      <header className="space-y-1">
+        <h1 className="text-xl font-semibold tracking-tight text-primary">
+          Integrate
+        </h1>
+        <p className="text-sm text-secondary">
+          Zero-secret snippets for AWS CLI, Python, Node.js, DuckDB, rclone, and Shelby MCP.
+        </p>
       </header>
 
       {/* Editable Target Key & Prefix Bar */}

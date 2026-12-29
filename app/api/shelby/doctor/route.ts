@@ -6,12 +6,17 @@ import {
 } from "@aws-sdk/client-s3";
 
 import { assertStudioAccess } from "@/lib/shelby/auth";
-import { getShelbyClient } from "@/lib/shelby/client";
+import {
+  computeCredentialFingerprint,
+  getShelbyClient,
+  type RequestShelbyContext,
+} from "@/lib/shelby/client";
 import {
   getRuntimeCapabilities,
   getShelbyEnvDiagnostics,
 } from "@/lib/shelby/env";
 import { jsonNoStore, mapShelbyError } from "@/lib/shelby/errors";
+import { resolveRequestShelbyConfig } from "@/lib/shelby/session";
 import { presignObjectUrl } from "@/lib/shelby/signing";
 import type {
   DoctorCheckItem,
@@ -27,61 +32,62 @@ export async function GET(): Promise<Response> {
   if (denied) return denied;
 
   const checkedAt = new Date().toISOString();
-  const envDiag = getShelbyEnvDiagnostics();
-  const capabilities = getRuntimeCapabilities();
+  const resolved = await resolveRequestShelbyConfig();
+  const capabilities = getRuntimeCapabilities(resolved.source);
+  const endpoint =
+    resolved.source === "none"
+      ? resolved.endpoint
+      : resolved.credentials.endpoint;
   const checks: DoctorCheckItem[] = [];
 
-  // 1. Environment variables check (strictly boolean diagnostics, never echoes secrets)
-  if (envDiag.configured) {
+  // 1. Credentials check (strictly boolean diagnostics, never echoes secrets)
+  if (resolved.source === "byok") {
+    const startsWithSHLB = resolved.credentials.accessKeyId.startsWith("SHLB");
+    checks.push({
+      id: "env",
+      label: "Active Session Credentials (BYOK Cookie)",
+      status: startsWithSHLB ? "pass" : "warn",
+      summary: startsWithSHLB
+        ? "Connected via AES-256-GCM encrypted HttpOnly session cookie."
+        : "Connected via BYOK cookie, but Access Key ID does not start with 'SHLB'.",
+      details: {
+        source: "byok",
+        endpoint,
+        accessKeyStartsWithSHLB: startsWithSHLB,
+        bucketConfigured: true,
+      },
+    });
+  } else if (resolved.source === "env") {
+    const envDiag = getShelbyEnvDiagnostics();
     checks.push({
       id: "env",
       label: "Server Environment Variables",
       status: envDiag.accessKeyStartsWithSHLB ? "pass" : "warn",
       summary: envDiag.accessKeyStartsWithSHLB
-        ? "All required SHELBY_* credentials and bucket are configured server-side."
+        ? "Server SHELBY_* credentials and bucket are configured."
         : "Credentials are set, but SHELBY_ACCESS_KEY_ID does not start with 'SHLB'.",
       fix: envDiag.accessKeyStartsWithSHLB
         ? undefined
         : "Verify you copied the Access Key ID (starts with SHLB…) from console.shelby.xyz.",
       details: {
-        endpoint: envDiag.endpoint,
+        source: "env",
+        endpoint,
         accessKeyStartsWithSHLB: envDiag.accessKeyStartsWithSHLB,
         secretDiffersFromAccessKey: envDiag.secretDiffersFromAccessKey,
         bucketConfigured: envDiag.bucketPresent,
       },
     });
   } else {
-    const problems: string[] = [];
-    if (!envDiag.accessKeyPresent || !envDiag.accessKeyNonPlaceholder) {
-      problems.push("SHELBY_ACCESS_KEY_ID is missing or placeholder");
-    }
-    if (!envDiag.secretPresent || !envDiag.secretNonPlaceholder) {
-      problems.push("SHELBY_SECRET_ACCESS_KEY is missing or placeholder");
-    }
-    if (
-      envDiag.accessKeyPresent &&
-      envDiag.secretPresent &&
-      !envDiag.secretDiffersFromAccessKey
-    ) {
-      problems.push("SHELBY_ACCESS_KEY_ID and SHELBY_SECRET_ACCESS_KEY must be two distinct values");
-    }
-    if (!envDiag.bucketPresent || !envDiag.bucketNonPlaceholder) {
-      problems.push("SHELBY_BUCKET is missing or placeholder");
-    }
-    if (
-      envDiag.accessKeyHasWhitespace ||
-      envDiag.secretHasWhitespace ||
-      envDiag.bucketHasWhitespace
-    ) {
-      problems.push("One or more env values contain leading/trailing whitespace");
-    }
-
     checks.push({
       id: "env",
-      label: "Server Environment Variables",
+      label: "Bucket Connection",
       status: "fail",
-      summary: problems.join("; "),
-      fix: "Copy .env.example to .env.local and fill in your Free 10 GiB credentials from console.shelby.xyz.",
+      summary: "No Shelby bucket is connected in this browser session or server environment.",
+      fix: "Connect your bucket using your Access Key ID (SHLB…) and Secret from console.shelby.xyz.",
+      details: {
+        source: "none",
+        endpoint,
+      },
     });
   }
 
@@ -89,7 +95,7 @@ export async function GET(): Promise<Response> {
   let clockSkewSeconds: number | null = null;
   try {
     const t0 = performance.now();
-    const res = await fetch(`${envDiag.endpoint}/`, {
+    const res = await fetch(`${endpoint}/`, {
       method: "HEAD",
       cache: "no-store",
     });
@@ -123,7 +129,8 @@ export async function GET(): Promise<Response> {
         id: "clock",
         label: "Endpoint Reachability & Clock Skew",
         status: "warn",
-        summary: "Endpoint reachable, but no HTTP Date header was returned to measure skew.",
+        summary:
+          "Endpoint reachable, but no HTTP Date header was returned to measure skew.",
         latencyMs,
         httpStatus: res.status,
       });
@@ -133,19 +140,19 @@ export async function GET(): Promise<Response> {
       id: "clock",
       label: "Endpoint Reachability & Clock Skew",
       status: "fail",
-      summary: `Could not reach ${envDiag.endpoint}: ${err instanceof Error ? err.message : "Network error"}`,
-      fix: "Check outbound HTTPS access and SHELBY_S3_ENDPOINT.",
+      summary: `Could not reach ${endpoint}: ${err instanceof Error ? err.message : "Network error"}`,
+      fix: "Check outbound HTTPS access and endpoint hostname.",
     });
   }
 
   let keyScope: KeyScope = "unknown";
 
-  if (!envDiag.configured) {
+  if (resolved.source === "none") {
     const report: DoctorReport = {
       ok: false,
       checkedAt,
-      endpoint: envDiag.endpoint,
-      configuredBucket: envDiag.bucketName,
+      endpoint,
+      configuredBucket: null,
       keyScope,
       clockSkewSeconds,
       capabilities,
@@ -154,7 +161,12 @@ export async function GET(): Promise<Response> {
     return jsonNoStore(report);
   }
 
-  const { s3, defaultBucket } = getShelbyClient();
+  const ctx: RequestShelbyContext = {
+    source: resolved.source,
+    credentials: resolved.credentials,
+    fingerprint: computeCredentialFingerprint(resolved.credentials),
+  };
+  const { s3, defaultBucket } = getShelbyClient(ctx);
 
   // 3. ListBuckets (verifies SigV4 auth + discovers single-bucket vs whole-project key scope)
   try {
@@ -177,14 +189,14 @@ export async function GET(): Promise<Response> {
       label: "SigV4 Authentication (ListBuckets)",
       status: foundConfigured ? "pass" : "fail",
       summary: foundConfigured
-        ? `Authenticated (${keyScope === "project" ? `Whole-project key: ${names.length} buckets` : "Single-bucket key"}); configured bucket verified.`
-        : `Authenticated, but configured bucket "${defaultBucket}" was not in the ${names.length} reachable bucket(s).`,
+        ? `Authenticated (${keyScope === "project" ? `Whole-project key: ${names.length} buckets` : "Single-bucket key"}); bucket verified.`
+        : `Authenticated, but bucket "${defaultBucket}" was not in the ${names.length} reachable bucket(s).`,
       latencyMs,
       httpStatus: res.$metadata.httpStatusCode ?? 200,
       requestId: res.$metadata.requestId,
       fix: foundConfigured
         ? undefined
-        : "Update SHELBY_BUCKET to one of the buckets owned by this access key in console.shelby.xyz.",
+        : "Reconnect with a bucket owned by this access key in console.shelby.xyz.",
       details: {
         bucketsReachable: names.length,
         configuredBucketMatched: foundConfigured,
@@ -192,7 +204,7 @@ export async function GET(): Promise<Response> {
       },
     });
   } catch (err) {
-    const mapped = mapShelbyError(err);
+    const mapped = mapShelbyError(err, ctx.credentials);
     checks.push({
       id: "listBuckets",
       label: "SigV4 Authentication (ListBuckets)",
@@ -222,7 +234,7 @@ export async function GET(): Promise<Response> {
       },
     });
   } catch (err) {
-    const mapped = mapShelbyError(err);
+    const mapped = mapShelbyError(err, ctx.credentials);
     checks.push({
       id: "headBucket",
       label: "Bucket Reachability (HeadBucket)",
@@ -262,7 +274,7 @@ export async function GET(): Promise<Response> {
       },
     });
   } catch (err) {
-    const mapped = mapShelbyError(err);
+    const mapped = mapShelbyError(err, ctx.credentials);
     checks.push({
       id: "listObjects",
       label: "Object Listing (ListObjectsV2 max-keys=1)",
@@ -277,8 +289,7 @@ export async function GET(): Promise<Response> {
   // 6. Optional zero-egress Presigned HEAD self-test when bucket has a presignable object
   if (sampleKey && canPresignKey(sampleKey)) {
     try {
-      const signed = await presignObjectUrl({
-        s3,
+      const signed = await presignObjectUrl(ctx, {
         bucket: defaultBucket,
         key: sampleKey,
         method: "HEAD",
@@ -302,7 +313,7 @@ export async function GET(): Promise<Response> {
           : "Check region='default', forcePathStyle=true, responseChecksumValidation='WHEN_REQUIRED', and host clock skew.",
       });
     } catch (err) {
-      const mapped = mapShelbyError(err);
+      const mapped = mapShelbyError(err, ctx.credentials);
       checks.push({
         id: "presignedHead",
         label: "Presigned HEAD Verification (Zero Egress)",
@@ -328,7 +339,7 @@ export async function GET(): Promise<Response> {
   const report: DoctorReport = {
     ok,
     checkedAt,
-    endpoint: envDiag.endpoint,
+    endpoint,
     configuredBucket: defaultBucket,
     keyScope,
     clockSkewSeconds,

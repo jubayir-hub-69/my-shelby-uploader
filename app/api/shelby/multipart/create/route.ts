@@ -7,7 +7,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import { getRuntimeCapabilities } from "@/lib/shelby/env";
 import {
@@ -39,8 +41,10 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
-    const capabilities = getRuntimeCapabilities();
+    ctx = await requireRequestShelbyContext();
+    const capabilities = getRuntimeCapabilities(ctx.source);
     if (!capabilities.multipartSupported) {
       throw new ShelbyAppError({
         code: "MULTIPART_UNSUPPORTED_ON_VERCEL",
@@ -89,8 +93,8 @@ export async function POST(request: Request): Promise<Response> {
       });
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
 
     let createOnlyPrecheckPassed = false;
     let createOnlyNote: string | undefined;
@@ -100,7 +104,6 @@ export async function POST(request: Request): Promise<Response> {
         await s3.send(
           new HeadObjectCommand({ Bucket: bucket, Key: keyCheck.key }),
         );
-        // Key already exists -> fail fast before uploading any parts
         throw new ShelbyAppError({
           code: "OBJECT_ALREADY_EXISTS",
           message: `Object "${keyCheck.key}" already exists (Create-Only pre-check blocked multipart upload).`,
@@ -111,7 +114,7 @@ export async function POST(request: Request): Promise<Response> {
         if (err instanceof ShelbyAppError && err.status === 412) {
           throw err;
         }
-        const mapped = mapShelbyError(err);
+        const mapped = mapShelbyError(err, ctx.credentials);
         if (mapped.status !== 404) {
           throw mapped;
         }
@@ -155,6 +158,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonNoStore(payload, { status: 201 });
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

@@ -7,7 +7,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -48,6 +50,7 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     const body: unknown = await request.json();
     const parsed = completeMultipartSchema.safeParse(body);
@@ -77,8 +80,9 @@ export async function POST(request: Request): Promise<Response> {
         ETag: p.etag,
       }));
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data.bucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data.bucket);
 
     // Note: Shelby's CompleteMultipartUpload returns an internal Location value.
     // We intentionally ignore res.Location and address the object by bucket + key.
@@ -125,6 +129,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonNoStore(payload);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }

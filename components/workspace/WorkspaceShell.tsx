@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   AlertTriangle,
+  ArrowLeftRight,
   ChevronLeft,
   ChevronRight,
   Code2,
@@ -13,9 +14,11 @@ import {
   LogOut,
   Menu,
   Palette,
+  Plug,
   Search,
   ShieldCheck,
   Stethoscope,
+  Unplug,
   Upload,
   X,
 } from "lucide-react";
@@ -26,6 +29,8 @@ import { FolderShareModal } from "@/components/share/FolderShareModal";
 import { ShareObjectModal } from "@/components/share/ShareObjectModal";
 import { IntegrationView } from "@/components/snippets/IntegrationView";
 import { MediaStudioView } from "@/components/studio/MediaStudioView";
+import { ConnectBucketForm } from "@/components/ui/ConnectBucketForm";
+import { ConnectBucketModal } from "@/components/ui/ConnectBucketModal";
 import { PasscodeGate } from "@/components/ui/PasscodeGate";
 import {
   cycleThemePreference,
@@ -50,16 +55,15 @@ import type {
   BucketsResponse,
   DoctorReport,
   RuntimeCapabilities,
+  SessionStatusResponse,
   ShelbyObjectItem,
   SnippetContext,
 } from "@/lib/shelby/types";
 
 export interface WorkspaceShellProps {
+  initialSession: SessionStatusResponse;
   initialAuth: AuthStatusResponse;
   capabilities: RuntimeCapabilities;
-  initialBucket: string;
-  endpoint: string;
-  configured: boolean;
 }
 
 const NAV_ITEMS: ReadonlyArray<{
@@ -71,7 +75,7 @@ const NAV_ITEMS: ReadonlyArray<{
   { id: "explorer", label: "Explorer", Icon: FolderOpen, group: "primary" },
   { id: "upload", label: "Upload", Icon: Upload, group: "primary" },
   { id: "verify-doctor", label: "Verify & Doctor", Icon: ShieldCheck, group: "primary" },
-  { id: "integrate", label: "Integrate / MCP", Icon: Code2, group: "primary" },
+  { id: "integrate", label: "Integrate", Icon: Code2, group: "primary" },
   { id: "media-studio", label: "Media Studio", Icon: Palette, group: "tools" },
 ];
 
@@ -112,11 +116,9 @@ function ShelbyMark() {
 }
 
 export function WorkspaceShell({
+  initialSession,
   initialAuth,
   capabilities,
-  initialBucket,
-  endpoint,
-  configured,
 }: WorkspaceShellProps) {
   const bucketSelectId = useId();
   const drawerRef = useRef<HTMLDialogElement | null>(null);
@@ -124,23 +126,27 @@ export function WorkspaceShell({
   const drawerSheetRef = useRef<HTMLDivElement | null>(null);
   const drawerOpenRef = useRef(false);
 
+  const [session, setSession] = useState<SessionStatusResponse>(initialSession);
   const [auth, setAuth] = useState<AuthStatusResponse>(initialAuth);
   const [activeTab, setActiveTab] = useState<WorkspaceTabId>("explorer");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [connectModalOpen, setConnectModalOpen] = useState(false);
+  const [disconnecting, setDisconnecting] = useState(false);
   const [prodWarningDismissed, setProdWarningDismissed] = useState(false);
 
   // Bucket & navigation state
-  const [activeBucket, setActiveBucket] = useState(initialBucket);
+  const [activeBucket, setActiveBucket] = useState(initialSession.bucket ?? "");
   const [buckets, setBuckets] = useState<BucketInfo[]>(
-    initialBucket
-      ? [{ name: initialBucket, creationDate: null, isDefault: true }]
+    initialSession.bucket
+      ? [{ name: initialSession.bucket, creationDate: null, isDefault: true }]
       : [],
   );
   const [prefix, setPrefix] = useState("");
   const [selectedObjectKey, setSelectedObjectKey] = useState<string | null>(null);
   const [explorerRefreshNonce, setExplorerRefreshNonce] = useState(0);
+  const [sessionVersion, setSessionVersion] = useState(0);
 
   // Listing snapshot for StorageMeter & CommandPalette
   const [listingSummary, setListingSummary] = useState<{
@@ -171,8 +177,8 @@ export function WorkspaceShell({
 
   // Snippets context
   const [snippetContext, setSnippetContext] = useState<SnippetContext>({
-    bucket: initialBucket,
-    endpoint,
+    bucket: initialSession.bucket ?? "",
+    endpoint: initialSession.endpoint,
   });
 
   // Share Modals
@@ -197,23 +203,28 @@ export function WorkspaceShell({
     setToasts((prev) => prev.filter((item) => item.id !== id));
   }, []);
 
-  const canAccessApi = !auth.authRequired || auth.authenticated;
+  // BYOK users own their bucket -> always full read/write & never gated by server passcode
+  const effectiveReadOnly = session.source === "env" ? capabilities.readOnly : false;
+  const passcodeLocked =
+    session.source === "env" && auth.authRequired && !auth.authenticated;
+  const canAccessApi = session.connected && !passcodeLocked;
+  const activeEndpoint = session.endpoint;
 
-  // Global Cmd/Ctrl+K shortcut for Command Palette
+  // Global Cmd/Ctrl+K shortcut
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        if (canAccessApi) {
+        if (!passcodeLocked) {
           setCommandOpen((prev) => !prev);
         }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [canAccessApi]);
+  }, [passcodeLocked]);
 
-  // Initial read-only Doctor check + reachable bucket discovery once unlocked
+  // Read-only Doctor check + reachable bucket discovery whenever connected session changes
   useEffect(() => {
     if (!canAccessApi) return;
     const controller = new AbortController();
@@ -232,25 +243,23 @@ export function WorkspaceShell({
         // Doctor tab surfaces detailed connectivity errors on demand
       });
 
-    if (configured) {
-      fetch("/api/shelby/buckets", { signal: controller.signal })
-        .then(async (res) => {
-          if (!res.ok) return null;
-          return (await res.json()) as BucketsResponse;
-        })
-        .then((data) => {
-          if (!controller.signal.aborted && data && data.buckets.length > 0) {
-            setBuckets(data.buckets);
-            setActiveBucket((prev) => prev || data.defaultBucket);
-          }
-        })
-        .catch(() => {
-          // Keep initialBucket fallback
-        });
-    }
+    fetch("/api/shelby/buckets", { signal: controller.signal })
+      .then(async (res) => {
+        if (!res.ok) return null;
+        return (await res.json()) as BucketsResponse;
+      })
+      .then((data) => {
+        if (!controller.signal.aborted && data && data.buckets.length > 0) {
+          setBuckets(data.buckets);
+          setActiveBucket((prev) => prev || data.defaultBucket);
+        }
+      })
+      .catch(() => {
+        // Keep activeBucket fallback
+      });
 
     return () => controller.abort();
-  }, [canAccessApi, configured]);
+  }, [canAccessApi, sessionVersion]);
 
   // Native swipeable mobile <dialog className="shelby-drawer"> controller
   const openMobileDrawer = useCallback(async () => {
@@ -319,7 +328,103 @@ export function WorkspaceShell({
     };
   }, []);
 
-  // Handlers for cross-view coordination
+  const handleSessionConnected = useCallback(
+    (nextSession: SessionStatusResponse) => {
+      clearMediaQueueCache();
+      setSession(nextSession);
+      const nextBucket = nextSession.bucket ?? "";
+      setActiveBucket(nextBucket);
+      setBuckets(
+        nextBucket
+          ? [{ name: nextBucket, creationDate: null, isDefault: true }]
+          : [],
+      );
+      setPrefix("");
+      setSelectedObjectKey(null);
+      setOptimisticUploads([]);
+      setDeletedTombstones({});
+      setDoctorReport(null);
+      setListingSummary({
+        folders: [],
+        objects: [],
+        actualBytes: 0,
+        countedBytes: 0,
+        isTruncated: false,
+      });
+      setSnippetContext({
+        bucket: nextBucket,
+        endpoint: nextSession.endpoint,
+      });
+      setSessionVersion((v) => v + 1);
+      setExplorerRefreshNonce((n) => n + 1);
+      setActiveTab("explorer");
+      handleNotify({
+        kind: "success",
+        title: `Connected to ${nextBucket}`,
+      });
+    },
+    [handleNotify],
+  );
+
+  const handleDisconnectSession = async () => {
+    if (disconnecting) return;
+    setDisconnecting(true);
+    try {
+      const res = await fetch("/api/shelby/session", { method: "DELETE" });
+      const nextSession: SessionStatusResponse = res.ok
+        ? ((await res.json()) as SessionStatusResponse)
+        : {
+            connected: false,
+            source: "none",
+            bucket: null,
+            endpoint: session.endpoint,
+            canDisconnect: false,
+          };
+
+      clearMediaQueueCache();
+      setSession(nextSession);
+      const nextBucket = nextSession.bucket ?? "";
+      setActiveBucket(nextBucket);
+      setBuckets(
+        nextBucket
+          ? [{ name: nextBucket, creationDate: null, isDefault: true }]
+          : [],
+      );
+      setPrefix("");
+      setSelectedObjectKey(null);
+      setOptimisticUploads([]);
+      setDeletedTombstones({});
+      setDoctorReport(null);
+      setListingSummary({
+        folders: [],
+        objects: [],
+        actualBytes: 0,
+        countedBytes: 0,
+        isTruncated: false,
+      });
+      setSnippetContext({
+        bucket: nextBucket,
+        endpoint: nextSession.endpoint,
+      });
+      setSessionVersion((v) => v + 1);
+      setExplorerRefreshNonce((n) => n + 1);
+      setActiveTab("explorer");
+      handleNotify({
+        kind: "info",
+        title: nextSession.connected
+          ? `Disconnected key · using ${nextSession.bucket}`
+          : "Bucket disconnected",
+      });
+    } catch {
+      handleNotify({
+        kind: "danger",
+        title: "Could not disconnect session",
+      });
+    } finally {
+      setDisconnecting(false);
+    }
+  };
+
   const handleBucketSwitch = (nextBucket: string) => {
     if (nextBucket === activeBucket) return;
     clearMediaQueueCache();
@@ -341,7 +446,6 @@ export function WorkspaceShell({
       { ...item, indexing: true },
       ...prev.filter((existing) => existing.key !== item.key),
     ]);
-    // Background ListObjectsV2 reconciliation at 2.5s and 6s to handle Shelby listing lag
     window.setTimeout(() => setExplorerRefreshNonce((n) => n + 1), 2500);
     window.setTimeout(() => setExplorerRefreshNonce((n) => n + 1), 6000);
   }, []);
@@ -363,7 +467,6 @@ export function WorkspaceShell({
       return next;
     });
     setOptimisticUploads((prev) => prev.filter((item) => !keys.includes(item.key)));
-    // Expire tombstones after 15 seconds once listing catches up
     window.setTimeout(() => {
       setDeletedTombstones((prev) => {
         const next = { ...prev };
@@ -384,11 +487,11 @@ export function WorkspaceShell({
       setSnippetContext({
         ...ctx,
         bucket: ctx.bucket || activeBucket,
-        endpoint: ctx.endpoint || endpoint,
+        endpoint: ctx.endpoint || activeEndpoint,
       });
       setActiveTab("integrate");
     },
-    [activeBucket, endpoint],
+    [activeBucket, activeEndpoint],
   );
 
   const handleNavigateTab = useCallback(
@@ -406,7 +509,7 @@ export function WorkspaceShell({
     [closeMobileDrawer],
   );
 
-  const handleSignOut = async () => {
+  const handleSignOutPasscode = async () => {
     try {
       await fetch("/api/shelby/auth", { method: "DELETE" });
     } catch {
@@ -427,13 +530,13 @@ export function WorkspaceShell({
         <div className="flex items-center justify-between gap-2 px-1.5 pt-1">
           <div className="flex min-w-0 items-center gap-2.5">
             <ShelbyMark />
-            {(!sidebarCollapsed || mobile) ? (
+            {!sidebarCollapsed || mobile ? (
               <div className="min-w-0">
                 <span className="block truncate text-sm font-bold tracking-tight text-primary">
                   Shelby Studio
                 </span>
-                <span className="block font-mono text-[10px] text-accent-coral">
-                  Private Beta · S3
+                <span className="block font-mono text-[10px] text-muted">
+                  Shelby S3
                 </span>
               </div>
             ) : null}
@@ -464,45 +567,87 @@ export function WorkspaceShell({
           )}
         </div>
 
-        {/* Bucket Switcher */}
-        {(!sidebarCollapsed || mobile) ? (
+        {/* Active Bucket Card */}
+        {!sidebarCollapsed || mobile ? (
           <div className="rounded-xl border border-border-subtle bg-surface-2 p-2.5">
-            <label
-              htmlFor={mobile ? `${bucketSelectId}-m` : bucketSelectId}
-              className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted"
-            >
-              <Database className="size-3 text-accent-pink" aria-hidden="true" />
-              <span>Active Bucket</span>
-            </label>
-            {buckets.length > 1 ? (
-              <select
-                id={mobile ? `${bucketSelectId}-m` : bucketSelectId}
-                value={activeBucket}
-                onChange={(e) => handleBucketSwitch(e.target.value)}
-                className="mt-1.5 h-8 w-full rounded-lg border border-border-default bg-surface-3 px-2 font-mono text-xs text-primary"
-              >
-                {buckets.map((b) => (
-                  <option key={b.name} value={b.name}>
-                    {b.name}
-                  </option>
-                ))}
-              </select>
+            {session.connected ? (
+              <>
+                <div className="flex items-center justify-between gap-1.5">
+                  <label
+                    htmlFor={mobile ? `${bucketSelectId}-m` : bucketSelectId}
+                    className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted"
+                  >
+                    <Database className="size-3 text-accent-pink" aria-hidden="true" />
+                    <span>Bucket</span>
+                  </label>
+                  <div className="flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        closeMobileDrawer();
+                        setConnectModalOpen(true);
+                      }}
+                      title="Switch or connect another bucket"
+                      aria-label="Switch or connect bucket"
+                      className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-surface-3 hover:text-primary"
+                    >
+                      <ArrowLeftRight className="size-3" aria-hidden="true" />
+                    </button>
+                    {session.canDisconnect ? (
+                      <button
+                        type="button"
+                        disabled={disconnecting}
+                        onClick={() => void handleDisconnectSession()}
+                        title="Disconnect bucket session"
+                        aria-label="Disconnect bucket"
+                        className="inline-flex size-6 items-center justify-center rounded-md text-muted transition-colors hover:bg-status-danger-bg hover:text-status-danger disabled:opacity-50"
+                      >
+                        <Unplug className="size-3" aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+
+                {buckets.length > 1 ? (
+                  <select
+                    id={mobile ? `${bucketSelectId}-m` : bucketSelectId}
+                    value={activeBucket}
+                    onChange={(e) => handleBucketSwitch(e.target.value)}
+                    className="mt-1.5 h-8 w-full rounded-lg border border-border-default bg-surface-3 px-2 font-mono text-xs text-primary"
+                  >
+                    {buckets.map((b) => (
+                      <option key={b.name} value={b.name}>
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <p
+                    id={mobile ? `${bucketSelectId}-m` : bucketSelectId}
+                    className="mt-1 truncate font-mono text-xs font-medium text-primary"
+                    title={activeBucket}
+                  >
+                    {activeBucket}
+                  </p>
+                )}
+              </>
             ) : (
-              <p
-                id={mobile ? `${bucketSelectId}-m` : bucketSelectId}
-                className="mt-1 truncate font-mono text-xs font-medium text-primary"
-                title={activeBucket || "Not configured"}
+              <button
+                type="button"
+                onClick={() => {
+                  closeMobileDrawer();
+                  setConnectModalOpen(true);
+                }}
+                className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg bg-accent-pink px-3 text-xs font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover"
               >
-                {activeBucket || "Unconfigured"}
-              </p>
+                <Plug className="size-3.5" aria-hidden="true" />
+                <span>Connect Bucket</span>
+              </button>
             )}
-            <p className="mt-1 truncate font-mono text-[10px] text-muted">
-              {endpoint.replace(/^https?:\/\//, "")} · default
-            </p>
           </div>
         ) : null}
 
-        {/* Primary Workspace Nav (aria-current="page", never role="tablist") */}
+        {/* Primary Workspace Nav */}
         <nav aria-label={mobile ? "Mobile workspace" : "Workspace"} className="space-y-1">
           {NAV_ITEMS.filter((item) => item.group === "primary").map((item) => {
             const Icon = item.Icon;
@@ -535,14 +680,13 @@ export function WorkspaceShell({
                   )}
                   aria-hidden="true"
                 />
-                {(!sidebarCollapsed || mobile) ? <span>{item.label}</span> : null}
+                {!sidebarCollapsed || mobile ? <span>{item.label}</span> : null}
               </button>
             );
           })}
 
-          {/* Secondary Tools Divider */}
           <div className="pt-3">
-            {(!sidebarCollapsed || mobile) ? (
+            {!sidebarCollapsed || mobile ? (
               <p className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted">
                 Tools
               </p>
@@ -580,7 +724,7 @@ export function WorkspaceShell({
                     )}
                     aria-hidden="true"
                   />
-                  {(!sidebarCollapsed || mobile) ? <span>{item.label}</span> : null}
+                  {!sidebarCollapsed || mobile ? <span>{item.label}</span> : null}
                 </button>
               );
             })}
@@ -588,8 +732,8 @@ export function WorkspaceShell({
         </nav>
       </div>
 
-      {/* Sidebar Footer: Free-Tier Storage Meter */}
-      {(!sidebarCollapsed || mobile) ? (
+      {/* Compact Storage Footer (only when connected) */}
+      {session.connected && (!sidebarCollapsed || mobile) ? (
         <StorageMeter
           actualBytes={listingSummary.actualBytes}
           estimatedCountedBytes={listingSummary.countedBytes}
@@ -607,7 +751,7 @@ export function WorkspaceShell({
         aria-label="Workspace sidebar"
         className={cn(
           "sticky top-0 hidden h-dvh shrink-0 border-e border-border-subtle bg-surface-1 transition-[width] duration-200 md:block",
-          sidebarCollapsed ? "w-16" : "w-62",
+          sidebarCollapsed ? "w-16" : "w-60",
         )}
       >
         {renderSidebarNav(false)}
@@ -638,7 +782,7 @@ export function WorkspaceShell({
         </div>
       </dialog>
 
-      {/* Right Column: Sticky Topbar + Main + Footer */}
+      {/* Right Column: Clean Topbar + Main + Footer */}
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="sticky top-0 z-20 flex h-14 items-center justify-between gap-3 border-b border-border-subtle bg-header px-4 backdrop-blur-md sm:px-6">
           <div className="flex min-w-0 items-center gap-2.5">
@@ -657,18 +801,12 @@ export function WorkspaceShell({
               {NAV_ITEMS.find((n) => n.id === activeTab)?.label ?? "Shelby Studio"}
             </p>
 
-            {capabilities.readOnly ? (
+            {effectiveReadOnly ? (
               <span className="inline-flex items-center gap-1 rounded-full border border-status-info-border bg-status-info-bg px-2.5 py-0.5 text-[11px] font-semibold text-status-info">
                 <Lock className="size-3" aria-hidden="true" />
-                <span>Read-Only Demo</span>
+                <span>Read-Only</span>
               </span>
             ) : null}
-
-            <span className="hidden items-center rounded-full border border-border-subtle bg-surface-2 px-2.5 py-0.5 font-mono text-[11px] text-secondary lg:inline-flex">
-              {capabilities.runtimeMode === "vercel"
-                ? "Vercel · <= 4 MiB proxy"
-                : "Self-Hosted · 10–64 MiB multipart"}
-            </span>
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
@@ -680,65 +818,72 @@ export function WorkspaceShell({
               className="inline-flex h-9 items-center gap-2 rounded-lg border border-border-default bg-surface-2 px-2.5 text-xs text-secondary transition-colors hover:bg-surface-3 hover:text-primary"
             >
               <Search className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Search…</span>
+              <span className="hidden sm:inline">Search</span>
               <kbd className="hidden rounded border border-border-subtle bg-surface-1 px-1.5 py-0.5 font-mono text-[10px] text-muted sm:inline">
                 ⌘K
               </kbd>
             </button>
 
-            {/* Doctor Status Pill (jumps directly to Verify & Doctor -> doctor section) */}
-            <button
-              type="button"
-              onClick={() =>
-                handleNavigateTab("verify-doctor", { section: "doctor" })
-              }
-              className={cn(
-                "inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
-                doctorHealthy
-                  ? "border-status-success-border bg-status-success-bg text-status-success"
-                  : doctorFailed
-                    ? "border-status-danger-border bg-status-danger-bg text-status-danger"
-                    : "border-border-default bg-surface-2 text-secondary hover:bg-surface-3 hover:text-primary",
-              )}
-            >
-              <Stethoscope className="size-3.5 shrink-0" aria-hidden="true" />
-              <span className="hidden md:inline">
-                {doctorHealthy
-                  ? "Doctor OK"
-                  : doctorFailed
-                    ? "Doctor Alert"
-                    : "Doctor"}
-              </span>
-            </button>
-
-            {/* Primary Upload CTA */}
-            <button
-              type="button"
-              aria-disabled={capabilities.readOnly ? "true" : undefined}
-              onClick={() => {
-                if (capabilities.readOnly) {
-                  handleNotify({
-                    kind: "info",
-                    title: "Disabled in Read-Only Demo mode",
-                    description:
-                      "Unset SHELBY_STUDIO_READ_ONLY to upload objects.",
-                  });
-                  return;
+            {/* Status Pill (Healthy / Alert when connected; Connect when disconnected) */}
+            {session.connected ? (
+              <button
+                type="button"
+                onClick={() =>
+                  handleNavigateTab("verify-doctor", { section: "doctor" })
                 }
-                setActiveTab("upload");
-              }}
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent-pink px-3 text-xs font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
-            >
-              <Upload className="size-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Upload</span>
-            </button>
+                className={cn(
+                  "inline-flex h-9 items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors",
+                  doctorHealthy
+                    ? "border-status-success-border bg-status-success-bg text-status-success"
+                    : doctorFailed
+                      ? "border-status-danger-border bg-status-danger-bg text-status-danger"
+                      : "border-border-default bg-surface-2 text-secondary hover:bg-surface-3 hover:text-primary",
+                )}
+              >
+                <Stethoscope className="size-3.5 shrink-0" aria-hidden="true" />
+                <span className="hidden md:inline">
+                  {doctorHealthy ? "Healthy" : doctorFailed ? "Alert" : "Status"}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConnectModalOpen(true)}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent-pink px-3 text-xs font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover"
+              >
+                <Plug className="size-3.5" aria-hidden="true" />
+                <span>Connect</span>
+              </button>
+            )}
+
+            {/* Primary Upload CTA (shown when connected) */}
+            {session.connected ? (
+              <button
+                type="button"
+                aria-disabled={effectiveReadOnly ? "true" : undefined}
+                onClick={() => {
+                  if (effectiveReadOnly) {
+                    handleNotify({
+                      kind: "info",
+                      title: "Disabled in Read-Only mode",
+                    });
+                    return;
+                  }
+                  setActiveTab("upload");
+                }}
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-accent-pink px-3 text-xs font-semibold text-accent-pink-ink transition-colors hover:bg-accent-pink-hover aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
+              >
+                <Upload className="size-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Upload</span>
+              </button>
+            ) : null}
 
             <ThemeToggle compact />
 
-            {auth.authRequired && auth.authenticated ? (
+            {session.source === "env" && auth.authRequired && auth.authenticated ? (
               <button
                 type="button"
-                onClick={handleSignOut}
+                onClick={handleSignOutPasscode}
                 aria-label="Sign out of Shelby Studio"
                 className="inline-flex size-9 items-center justify-center rounded-lg border border-border-default bg-surface-2 text-secondary transition-colors hover:bg-surface-3 hover:text-primary"
               >
@@ -754,8 +899,10 @@ export function WorkspaceShell({
           tabIndex={-1}
           className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-6 focus:outline-none sm:px-6"
         >
-          {/* Non-intrusive Production Unprotected Endpoint Banner */}
-          {capabilities.unprotectedProduction && !prodWarningDismissed ? (
+          {/* Only warn about unprotected server credentials when using shared server .env in production */}
+          {session.source === "env" &&
+          capabilities.unprotectedProduction &&
+          !prodWarningDismissed ? (
             <div
               role="status"
               className="flex items-start justify-between gap-3 rounded-xl border border-status-warning-border bg-status-warning-bg px-4 py-3 text-xs text-status-warning"
@@ -763,10 +910,9 @@ export function WorkspaceShell({
               <div className="flex items-start gap-2.5">
                 <AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
                 <p className="leading-relaxed">
-                  <strong>Unprotected production deployment:</strong> Neither{" "}
-                  <code className="font-mono">SHELBY_STUDIO_ACCESS_TOKEN</code> nor{" "}
-                  <code className="font-mono">SHELBY_STUDIO_READ_ONLY=true</code> is
-                  set. Configure one before sharing this URL publicly.
+                  Server credentials are active in production without{" "}
+                  <code className="font-mono">SHELBY_STUDIO_ACCESS_TOKEN</code> or{" "}
+                  <code className="font-mono">SHELBY_STUDIO_READ_ONLY=true</code>.
                 </p>
               </div>
               <button
@@ -783,15 +929,17 @@ export function WorkspaceShell({
           {activeTab === "explorer" ? (
             <ExplorerView
               bucket={activeBucket}
+              endpoint={activeEndpoint}
               prefix={prefix}
-              configured={configured}
-              readOnly={capabilities.readOnly}
+              connected={session.connected}
+              readOnly={effectiveReadOnly}
               doctorReport={doctorReport}
               optimisticUploads={optimisticUploads}
               deletedTombstones={deletedTombstones}
               refreshNonce={explorerRefreshNonce}
               selectedObjectKey={selectedObjectKey}
               onSelectObjectKey={setSelectedObjectKey}
+              onConnected={handleSessionConnected}
               onPrefixChange={(nextPrefix) => {
                 setPrefix(nextPrefix);
                 setSelectedObjectKey(null);
@@ -812,7 +960,7 @@ export function WorkspaceShell({
                   bucket: activeBucket,
                   key: item.key,
                   prefix,
-                  endpoint,
+                  endpoint: activeEndpoint,
                   filename: item.name,
                 })
               }
@@ -825,42 +973,60 @@ export function WorkspaceShell({
           ) : null}
 
           {activeTab === "upload" ? (
-            <UploadView
-              bucket={activeBucket}
-              currentPrefix={prefix}
-              capabilities={capabilities}
-              readOnly={capabilities.readOnly}
-              onUploaded={handleUploaded}
-              onOpenSnippets={handleOpenSnippets}
-              onNotify={handleNotify}
-              onNavigateExplorer={(targetPrefix?: string) => {
-                if (typeof targetPrefix === "string") {
-                  setPrefix(targetPrefix);
-                }
-                setActiveTab("explorer");
-              }}
-            />
+            session.connected ? (
+              <UploadView
+                bucket={activeBucket}
+                currentPrefix={prefix}
+                capabilities={capabilities}
+                readOnly={effectiveReadOnly}
+                onUploaded={handleUploaded}
+                onOpenSnippets={handleOpenSnippets}
+                onNotify={handleNotify}
+                onNavigateExplorer={(targetPrefix?: string) => {
+                  if (typeof targetPrefix === "string") {
+                    setPrefix(targetPrefix);
+                  }
+                  setActiveTab("explorer");
+                }}
+              />
+            ) : (
+              <div className="py-6 sm:py-12">
+                <ConnectBucketForm
+                  initialEndpoint={activeEndpoint}
+                  onConnected={handleSessionConnected}
+                />
+              </div>
+            )
           ) : null}
 
           {activeTab === "verify-doctor" ? (
-            <VerifyDoctorView
-              key={`${verifyFocus.section}:${verifyFocus.key ?? ""}:${verifyFocus.nonce}`}
-              bucket={activeBucket}
-              endpoint={endpoint}
-              initialKey={verifyFocus.key}
-              initialSection={verifyFocus.section}
-              capabilities={capabilities}
-              readOnly={capabilities.readOnly}
-              doctorReport={doctorReport}
-              onDoctorUpdated={setDoctorReport}
-              onNotify={handleNotify}
-            />
+            session.connected ? (
+              <VerifyDoctorView
+                key={`${verifyFocus.section}:${verifyFocus.key ?? ""}:${verifyFocus.nonce}:${sessionVersion}`}
+                bucket={activeBucket}
+                endpoint={activeEndpoint}
+                initialKey={verifyFocus.key}
+                initialSection={verifyFocus.section}
+                capabilities={capabilities}
+                readOnly={effectiveReadOnly}
+                doctorReport={doctorReport}
+                onDoctorUpdated={setDoctorReport}
+                onNotify={handleNotify}
+              />
+            ) : (
+              <div className="py-6 sm:py-12">
+                <ConnectBucketForm
+                  initialEndpoint={activeEndpoint}
+                  onConnected={handleSessionConnected}
+                />
+              </div>
+            )
           ) : null}
 
           {activeTab === "integrate" ? (
             <IntegrationView
               bucket={activeBucket}
-              endpoint={endpoint}
+              endpoint={activeEndpoint}
               context={snippetContext}
               onContextChange={setSnippetContext}
               onNotify={handleNotify}
@@ -868,38 +1034,46 @@ export function WorkspaceShell({
           ) : null}
 
           {activeTab === "media-studio" ? (
-            <MediaStudioView
-              bucket={activeBucket}
-              currentPrefix={prefix}
-              capabilities={capabilities}
-              readOnly={capabilities.readOnly}
-              onUploaded={handleUploaded}
-              onNotify={handleNotify}
-              onNavigateExplorer={(targetPrefix?: string) => {
-                if (typeof targetPrefix === "string") {
-                  setPrefix(targetPrefix);
-                }
-                setActiveTab("explorer");
-              }}
-            />
+            session.connected ? (
+              <MediaStudioView
+                bucket={activeBucket}
+                currentPrefix={prefix}
+                capabilities={capabilities}
+                readOnly={effectiveReadOnly}
+                onUploaded={handleUploaded}
+                onNotify={handleNotify}
+                onNavigateExplorer={(targetPrefix?: string) => {
+                  if (typeof targetPrefix === "string") {
+                    setPrefix(targetPrefix);
+                  }
+                  setActiveTab("explorer");
+                }}
+              />
+            ) : (
+              <div className="py-6 sm:py-12">
+                <ConnectBucketForm
+                  initialEndpoint={activeEndpoint}
+                  onConnected={handleSessionConnected}
+                />
+              </div>
+            )
           ) : null}
         </main>
 
         {/* Clean Theme-Aware Footer */}
-        <footer className="border-t border-border-subtle bg-surface-1/70 px-4 py-4 sm:px-6">
-          <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-3 text-xs text-muted sm:flex-row">
+        <footer className="border-t border-border-subtle bg-surface-1/70 px-4 py-3.5 sm:px-6">
+          <div className="mx-auto flex max-w-7xl flex-col items-center justify-between gap-2.5 text-xs text-muted sm:flex-row">
             <p>
-              <strong className="font-semibold text-primary">Shelby Studio</strong> —
-              Open-Source S3 Workspace for Shelby Private Beta
+              <strong className="font-semibold text-primary">Shelby Studio</strong> ·
+              S3 Workspace for Shelby
             </p>
             <nav aria-label="Shelby ecosystem links" className="flex flex-wrap items-center gap-4">
               {[
                 { label: "Shelby.xyz", href: "https://shelby.xyz" },
                 { label: "Console", href: "https://console.shelby.xyz" },
-                { label: "S3 Docs", href: "https://docs.shelby.xyz/tools/s3-gateway" },
+                { label: "Docs", href: "https://docs.shelby.xyz/tools/s3-gateway" },
                 { label: "GitHub", href: "https://github.com/shelby/shelby-quickstart" },
                 { label: "Discord", href: "https://discord.gg/shelbyserves" },
-                { label: "@shelbyserves", href: "https://x.com/shelbyserves" },
               ].map((link) => (
                 <a
                   key={link.href}
@@ -918,12 +1092,20 @@ export function WorkspaceShell({
       </div>
 
       {/* Modals, Command Palette, Passcode Gate & Top-Layer Toast Region */}
+      <ConnectBucketModal
+        open={connectModalOpen}
+        onClose={() => setConnectModalOpen(false)}
+        initialBucket={activeBucket}
+        initialEndpoint={activeEndpoint}
+        onConnected={handleSessionConnected}
+      />
+
       <ShareObjectModal
         open={shareObject !== null}
         onClose={() => setShareObject(null)}
         bucket={activeBucket}
         object={shareObject}
-        endpoint={endpoint}
+        endpoint={activeEndpoint}
         onNotify={handleNotify}
       />
 
@@ -932,7 +1114,7 @@ export function WorkspaceShell({
         onClose={() => setShareFolderPrefix(null)}
         bucket={activeBucket}
         prefix={shareFolderPrefix ?? ""}
-        endpoint={endpoint}
+        endpoint={activeEndpoint}
         onNotify={handleNotify}
       />
 
@@ -942,7 +1124,7 @@ export function WorkspaceShell({
         prefix={prefix}
         folders={listingSummary.folders}
         objects={listingSummary.objects}
-        readOnly={capabilities.readOnly}
+        readOnly={effectiveReadOnly}
         onNavigateTab={handleNavigateTab}
         onOpenPrefix={(p) => {
           setPrefix(p);
@@ -962,7 +1144,7 @@ export function WorkspaceShell({
       />
 
       <PasscodeGate
-        open={auth.authRequired && !auth.authenticated}
+        open={passcodeLocked}
         onUnlocked={() => {
           setAuth((prev) => ({ ...prev, authenticated: true }));
           handleNotify({

@@ -12,7 +12,9 @@ import { z } from "zod";
 import { assertStudioAccess } from "@/lib/shelby/auth";
 import {
   getShelbyClient,
-  resolveAuthorizedBucket,
+  requireRequestShelbyContext,
+  resolveAllowedBucket,
+  type RequestShelbyContext,
 } from "@/lib/shelby/client";
 import {
   errorResponse,
@@ -39,6 +41,7 @@ export async function POST(request: Request): Promise<Response> {
   const denied = await assertStudioAccess({ write: true });
   if (denied) return denied;
 
+  let ctx: RequestShelbyContext | null = null;
   try {
     let rawBody: unknown = undefined;
     try {
@@ -64,12 +67,12 @@ export async function POST(request: Request): Promise<Response> {
       );
     }
 
-    const { s3 } = getShelbyClient();
-    const bucket = await resolveAuthorizedBucket(parsed.data?.bucket);
+    ctx = await requireRequestShelbyContext();
+    const { s3 } = getShelbyClient(ctx);
+    const bucket = await resolveAllowedBucket(ctx, parsed.data?.bucket);
     const probeKey = `_shelby_studio_probe/${randomUUID()}.bin`;
     const payload = randomBytes(PROBE_BYTES);
-    const md5Hash = createHash("md5").update(payload);
-    const md5Digest = md5Hash.digest();
+    const md5Digest = createHash("md5").update(payload).digest();
     const md5Hex = md5Digest.toString("hex");
     const md5Base64 = md5Digest.toString("base64");
 
@@ -118,7 +121,9 @@ export async function POST(request: Request): Promise<Response> {
           s3.send(new HeadObjectCommand({ Bucket: bucket, Key: probeKey })),
         );
         const latencyMs = Math.round(performance.now() - t0);
-        const remoteEtag = headRes.ETag ? stripEtagQuotes(headRes.ETag).toLowerCase() : "";
+        const remoteEtag = headRes.ETag
+          ? stripEtagQuotes(headRes.ETag).toLowerCase()
+          : "";
         const etagMatches = remoteEtag === md5Hex;
         steps.push({
           id: "head",
@@ -167,8 +172,7 @@ export async function POST(request: Request): Promise<Response> {
 
       // 4. Presigned HEAD check (no credentials, verifies WHEN_REQUIRED + region default)
       {
-        const signed = await presignObjectUrl({
-          s3,
+        const signed = await presignObjectUrl(ctx, {
           bucket,
           key: probeKey,
           method: "HEAD",
@@ -247,7 +251,7 @@ export async function POST(request: Request): Promise<Response> {
             detail: "Temporary probe object deleted cleanly.",
           });
         } catch (cleanupErr) {
-          const mapped = mapShelbyError(cleanupErr);
+          const mapped = mapShelbyError(cleanupErr, ctx.credentials);
           cleanedUp = false;
           cleanupError = mapped.message;
           steps.push({
@@ -280,6 +284,6 @@ export async function POST(request: Request): Promise<Response> {
 
     return jsonNoStore(report);
   } catch (err) {
-    return errorResponse(err);
+    return errorResponse(err, ctx?.credentials);
   }
 }
