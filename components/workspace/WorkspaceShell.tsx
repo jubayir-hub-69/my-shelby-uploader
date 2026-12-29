@@ -467,6 +467,7 @@ export function WorkspaceShell({
       return next;
     });
     setOptimisticUploads((prev) => prev.filter((item) => !keys.includes(item.key)));
+    window.setTimeout(() => setExplorerRefreshNonce((n) => n + 1), 3500);
     window.setTimeout(() => {
       setDeletedTombstones((prev) => {
         const next = { ...prev };

@@ -1163,9 +1163,14 @@ export function ExplorerView({
         bucket={bucket}
         keys={deleteTargets}
         onDeleted={(deleted) => {
+          const deletedSet = new Set(deleted);
+          setListState((prev) => ({
+            ...prev,
+            objects: prev.objects.filter((o) => !deletedSet.has(o.key)),
+          }));
           onDeletedKeys(deleted);
-          setSelectedKeys((prev) => prev.filter((k) => !deleted.includes(k)));
-          if (inspectedKey && deleted.includes(inspectedKey)) {
+          setSelectedKeys((prev) => prev.filter((k) => !deletedSet.has(k)));
+          if (inspectedKey && deletedSet.has(inspectedKey)) {
             setInspectedKey(null);
           }
           onNotify({
